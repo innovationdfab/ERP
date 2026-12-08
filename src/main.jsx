@@ -436,10 +436,12 @@ function App(){
   const [profileOpen,setProfileOpen]=useState(false);
   const [commandOpen,setCommandOpen]=useState(false);
   const [commandQuery,setCommandQuery]=useState('');
+  // Define the cloud revision before any effect dependencies reference it.
+  // Otherwise the production bundle throws a TDZ ReferenceError during render.
+  const [cloudRevision,setCloudRevision]=useState(0);
   const [serverSearchRecords,setServerSearchRecords]=useState([]);
   useEffect(()=>{let disposed=false;const q=commandQuery.trim();if(!commandOpen||q.length<2){setServerSearchRecords([]);return;}const timer=setTimeout(async()=>{try{const auth=JSON.parse(localStorage.getItem('dfab-erp-supabase-session')||'{}');if(!auth.access_token)return;const rows=await rpc('erp_search_records',{p_query:q,p_limit:60},{accessToken:auth.access_token});if(!disposed)setServerSearchRecords((rows||[]).map(r=>({type:r.record_type,page:r.page,reference:r.reference,title:r.title})));}catch{if(!disposed)setServerSearchRecords([]);}},220);return()=>{disposed=true;clearTimeout(timer)};},[commandOpen,commandQuery,cloudRevision]);
   const [notifyOpen,setNotifyOpen]=useState(false);
-  const [cloudRevision,setCloudRevision]=useState(0);
   const [toast,setToast]=useState('');
   useEffect(()=>{const handler=event=>setToast(event.detail?.message||'');window.addEventListener('erp-csv-feedback',handler);return()=>window.removeEventListener('erp-csv-feedback',handler);},[]);
   const [booting,setBooting]=useState(true);
