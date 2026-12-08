@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {requiresInitialPasswordChange, initialPasswordIssue} from '../src/login-policy.js';
 
-const root=new URL('..',import.meta.url).pathname;
+const root=fileURLToPath(new URL('..',import.meta.url));
 const read=path=>readFileSync(join(root,path),'utf8');
 
 test('only server-controlled Auth app_metadata triggers first-password setup',()=>{

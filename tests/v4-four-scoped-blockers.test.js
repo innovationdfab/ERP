@@ -32,7 +32,7 @@ test('session restore retries transient calls without forced refresh when token 
  const source=read('../src/main.jsx');
  assert.match(source,/Number\(saved\.expires_at\)\*1000-Date\.now\(\)<90000/);
  assert.match(source,/Promise\.all/);
- assert.match(source,/const definitivelyInvalid=error\?\.status===401\|\|error\?\.status===403/);
+ assert.match(source,/const definitivelyInvalid=error\?\.status===401;/);
 });
 test('admin can bulk flag reviewed records and still archive only explicitly flagged tests',()=>{
  const source=read('../src/test-record-governance.jsx');

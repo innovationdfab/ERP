@@ -5,7 +5,7 @@ import {readStored,isoDate,todayISO} from './erp-utils.js';
 import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';
 import {schemas,sideKey,rowKey,newLine,OWNERS,nextStages} from './process-schema.js';
 import {partyMasterOptions} from './party-master.js';
-import {applyFetch,fetchAvailability,validateFetchedDocument} from './process-fetch.js';
+import {applyFetch,fetchAvailability,validateFetchedDocument,resolveLineHsn} from './process-fetch.js';
 import {documentAmounts,projectRow,canForward,paymentBalance,validateDocument,validateReleaseChain} from './process-rules.js';
 import {detailsFromRow} from './reference-forms.js';
 let pendingOpen=null;
@@ -29,7 +29,8 @@ export function processDocuments(module,configs){
   lines=lines.map((l,i)=>({...newLine(),...l,id:l.id||`${module}:${num}:line:${i}`,cgst:l.cgst??String(Number(invoiceHeader.taxRate??18)/2),sgst:l.sgst??String(Number(invoiceHeader.taxRate??18)/2)}));
   docs.push({module,number:num,flow:invoiceHeader.category==='Labour Job'?'labour':'manufacturing',party:source.Customer||source.Vendor||source.Supplier||source.Prospect||'',date:isoDate(header.Date||source['PO Date']||source['Invoice Date']),series:invoiceHeader.series||schemas[module]?.series[0]||'',header,lines,charges:[],operations:[],status:String(source.Status||source['QC Status']||source.Stage||'DRAFT').toUpperCase(),assignment:{department:detail?.assignment?.department||'',user:header['Next Task Assigned to']||'',due:isoDate(header['Target Date'])||''},references:detail?.references||{},history:detail?.history||[],attachments:detail?.files||{},legacy:true,total:Number(String(source.Amount||source['Taxable Amount']||0).replace(/[^0-9.-]/g,''))||0,legacyRow:row});
  }
- return visibleDocuments(module,docs).map(d=>{if(d.module!=='Sales Invoice')return d;const header=recoverInvoiceHeader(d.header,readStored('dfab-invoice-details-v1',{})[d.number]?.form);return {...d,header,date:isoDate(d.date)||isoDate(header.Date)};}).map(d=>configs[module]?.workflowOverride?{...d,workflowNext:configs[module].workflowOverride.target_page,workflowGates:configs[module].workflowOverride.gate_statuses,workflowMap:configs[module].workflowOverride.field_map}:d);
+ const products=readStored('dfab-erp-products-v3',[]),productDetails=readStored('dfab-erp-products-details-v1',{});
+ return visibleDocuments(module,docs).map(d=>({...d,lines:(d.lines||[]).map(line=>line.hsn?line:{...line,hsn:resolveLineHsn(line,products,productDetails)})})).map(d=>{if(d.module!=='Sales Invoice')return d;const header=recoverInvoiceHeader(d.header,readStored('dfab-invoice-details-v1',{})[d.number]?.form);return {...d,header,date:isoDate(d.date)||isoDate(header.Date)};}).map(d=>configs[module]?.workflowOverride?{...d,workflowNext:configs[module].workflowOverride.target_page,workflowGates:configs[module].workflowOverride.gate_statuses,workflowMap:configs[module].workflowOverride.field_map}:d);
 }
 export function freshDocument(module,flow='manufacturing'){
  return {module,flow,defaultCurrency:module==='Sales Invoice',number:'',date:todayISO(),series:schemas[module]?.series[0]||'',party:'',status:'DRAFT',header:module==='Sales Invoice'?{'Currency Type':'INR','Credit Days':'0','Due Date':todayISO()}:{},lines:[newLine()],charges:[],operations:[],assignment:{department:OWNERS[nextStages({module,flow})[0]]||'',user:'',due:''},inspection:{inspector:'',result:'Pending',accepted:'0',rejected:'0',remarks:''},attachments:{},references:{},history:[],adjustment:'0'};
@@ -88,8 +89,38 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
  }
  await commitProcessChanges(changes,expected,action);return doc;
 }
+export function findExistingJobWorkOrder(source,documents){
+ const all=documents||[];
+ const trail=new Set();let ancestor=source,tracedSalesOrder='';
+ // Prefer the actual upstream Work Order over a different order for the same SO.
+ for(let i=0;i<24&&ancestor;i++){
+  if(ancestor.module==='Work Order'&&ancestor.number)return [ancestor];
+  if(ancestor.module==='Sales Orders'&&ancestor.number)tracedSalesOrder=ancestor.number;
+  const key=`${ancestor.module}:${ancestor.number}`;
+  if(trail.has(key))break;trail.add(key);
+  ancestor=all.find(d=>d.module===ancestor.source?.module&&d.number===ancestor.source?.number);
+ }
+ const referencedWorkOrder=source.references?.['Work Order']||source.header?.['Work Order No.']||source.header?.['WO No'];
+ const direct=all.find(d=>d.module==='Work Order'&&d.status!=='REJECTED'&&d.number===referencedWorkOrder);
+ if(direct)return [direct];
+ const reference=source.references?.['Sales Orders']||
+  (source.root?.module==='Sales Orders'?source.root.number:'')||
+  (source.source?.module==='Sales Orders'?source.source.number:'')||tracedSalesOrder;
+ if(!reference)return [];
+ return all.filter(wo=>wo.module==='Work Order'&&wo.status!=='REJECTED'&&(
+  wo.references?.['Sales Orders']===reference||
+  (wo.source?.module==='Sales Orders'&&wo.source.number===reference)||
+  (wo.root?.module==='Sales Orders'&&wo.root.number===reference)
+ ));
+}
 export async function forwardProcessDocument(doc,target,configs){
  const issue=canForward(doc,target);if(issue)throw new Error(issue);
+ if(target==='Work Order'&&['Inward QC','Outward QC','Inward Quality'].includes(doc.module)){
+  const existingJob=findExistingJobWorkOrder(doc,allProcessDocuments(configs));
+  if(existingJob.length>1)throw new Error(`Several Work Orders already exist for this Sales Order: ${existingJob.map(d=>d.number).join(', ')}. Choose the correct existing order.`);
+  if(existingJob.length===1){pendingOpen={module:'Work Order',number:existingJob[0].number};return existingJob[0];}
+ }
+
  const all=processDocuments(target,configs),existing=all.find(d=>d.source?.module===doc.module&&d.source?.number===doc.number);
  if(existing){pendingOpen={module:target,number:existing.number,edit:true};return existing;}
  const documents=allProcessDocuments(configs),available=fetchAvailability(doc,target,documents);
@@ -130,4 +161,34 @@ export async function deleteProcessDocument(doc){
  if(incoming){const linkKey='dfab-workflow-links-v1';changes[linkKey]=links.filter(l=>!(l.to===doc.module&&l.created===doc.number));expected[linkKey]=snapshot[linkKey]??null;}
  if(doc.module==='Sales Invoice'){const details='dfab-invoice-details-v1',next={...(snapshot[details]||{})};delete next[doc.number];changes[details]=next;expected[details]=snapshot[details]??null;}
  await commitProcessChanges(changes,expected,'delete');
+}
+
+/** Safely identify broken link metadata without filtering out hidden QA records. */
+export function orphanedSourceLinks(source,snapshot=snapshotForEdit()){
+ const links=snapshot['dfab-workflow-links-v1']||[];
+ return links.filter(link=>link.from===source.module&&link.reference===source.number&&link.created&&
+  !Object.hasOwn(snapshot[sideKey(link.to)]||{},link.created)&&
+  !(snapshot[rowKey(link.to)]||[]).some(row=>row[link.to==='Sales Invoice'?1:0]===link.created));
+}
+export async function cleanOrphanedSourceLinks(source){
+ const snapshot=snapshotForEdit(),orphans=orphanedSourceLinks(source,snapshot);
+ if(!orphans.length)return 0;
+ const key='dfab-workflow-links-v1';
+ const remove=new Set(orphans.map(link=>JSON.stringify(link)));
+ await commitProcessChanges({[key]:(snapshot[key]||[]).filter(link=>!remove.has(JSON.stringify(link)))},{[key]:snapshot[key]??null},'save');
+ return orphans.length;
+}
+
+/** Raw, administrative-only view of saved downstream drafts, including QA-hidden
+ * records. No records are mutated by this lookup. */
+export function rawDownstreamDrafts(source,snapshot=snapshotForEdit()){
+ const result=[];
+ for(const [key,entries]of Object.entries(snapshot)){
+  if(!key.startsWith('dfab-process-')||!entries||Array.isArray(entries)||typeof entries!=='object')continue;
+  for(const doc of Object.values(entries)){
+   if(!doc?.number||!['DRAFT','APPROVAL PENDING'].includes(doc.status))continue;
+   if(doc.source?.module===source.module&&doc.source?.number===source.number)result.push(doc);
+  }
+ }
+ return result;
 }

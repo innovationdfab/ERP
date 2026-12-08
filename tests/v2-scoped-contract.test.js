@@ -17,7 +17,7 @@ test('dashboard approvals card shares the inbox count',()=>{
 test('login text follows the welding unlock state and restores have a deadline',()=>{
  const source=read('src/main.jsx');
  assert.match(source,/lampOn\?'Welding active · sign in to continue'/);
- assert.match(source,/setLoginError\('Session restore timed out/);
+ assert.match(source,/setRestoreDelayed\(true\)/);
  assert.match(source,/},8000\)/);
 });
 test('admin navigation tracks history and uses dedicated routes',()=>{

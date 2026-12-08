@@ -431,6 +431,7 @@ function App(){
   const [showLoginPassword,setShowLoginPassword]=useState(false);
   const [sessionChecking,setSessionChecking]=useState(()=>Boolean(localStorage.getItem('dfab-erp-supabase-session')));
   const [sessionRestoreAttempt,setSessionRestoreAttempt]=useState(0);
+  const [restoreDelayed,setRestoreDelayed]=useState(false);
   const [filter,setFilter]=useState('');
   const [sidebarQuery,setSidebarQuery]=useState('');
   const [selected,setSelected]=useState('');
@@ -454,12 +455,12 @@ function App(){
   useEffect(()=>{const h=()=>setCloudRevision(v=>v+1);window.addEventListener('erp-cloud-change',h);return()=>window.removeEventListener('erp-cloud-change',h)},[]);
   useEffect(()=>{
     let cancelled=false;
+    setRestoreDelayed(false);
     const deadline=window.setTimeout(()=>{
-      cancelled=true;
-      // A slow network does not invalidate an otherwise valid Supabase session.
-      setSessionChecking(false);setAuthLoading(false);
-      setLampOn(true);
-      setLoginError('Session restore timed out. Your saved session is retained. Retry the connection.');
+      // Never cancel or sign out an authenticated session just because a
+      // network request is slow. Keep the ongoing restore running, but allow
+      // the employee to retry instead of showing an endless passive splash.
+      if(!cancelled)setRestoreDelayed(true);
     },8000);
     const retryTransient=async operation=>{
       try{return await operation();}catch(error){
@@ -510,13 +511,13 @@ function App(){
       }catch(error){
         if(cancelled)return;
         setLampOn(true);
-        const definitivelyInvalid=error?.status===401||error?.status===403;
+        const definitivelyInvalid=error?.status===401;
         setLoginError(definitivelyInvalid?'Session expired or access denied — please sign in.':`Session restore could not reach Supabase. Your session was kept; retry connection. ${error?.message||''}`);
         if(definitivelyInvalid){
           localStorage.removeItem('dfab-erp-supabase-session');
           setCloudAccessToken('');setAdminToken('');setAdminAccess(null);
         }
-      }finally{window.clearTimeout(deadline);if(!cancelled){setAuthLoading(false);setSessionChecking(false)}}
+      }finally{window.clearTimeout(deadline);if(!cancelled){setRestoreDelayed(false);setAuthLoading(false);setSessionChecking(false)}}
     };
     restore();return()=>{cancelled=true;window.clearTimeout(deadline)};
   },[sessionRestoreAttempt]);
@@ -598,10 +599,12 @@ function App(){
       }
       setCloudAccessToken(token);
       loginStage='ERP access';
-      const permissions=await establishAdminAccess(token);
+      const [permissions]=await Promise.all([
+        establishAdminAccess(token),
+        initializeCloudStore(token),
+        loadTestRecordFlags(token).catch(()=>{setToast('Test-record isolation is unavailable. Apply the additive Supabase test-record migration.');})
+      ]);
       loginStage='ERP data';
-      await initializeCloudStore(token);
-      try{await loadTestRecordFlags(token);}catch{setToast('Test-record isolation is unavailable. Apply the additive Supabase test-record migration.');}
       const restored=permissions.is_admin?await restorePreviousErpDataOnce():{restored:false};
       if(restored.restored)await initializeCloudStore(token);
       const verifiedData=permissions.is_admin?getRestoredDataStatus():{complete:true};
@@ -657,7 +660,7 @@ function App(){
   const openFoundRecord=record=>{if(record.type==='Documents')requestProcessOpen(record.page,record.reference);goToPage(record.page,null,record.reference);};
   const notifications=useMemo(()=>pendingDocuments(adminAccess).filter(item=>!item.unresolved).map(item=>({module:item.page,reference:item.reference,status:item.status,page:item.page})),[cloudRevision,activePage,notifyOpen,adminAccess]);
 
-  if(sessionChecking)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>Restoring secure session</span></div><div className="boot-bar"><i/></div></div>;
+  if(sessionChecking)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>{restoreDelayed?'Supabase is responding slowly. Your saved session is retained.':'Restoring secure session'}</span>{restoreDelayed&&<button type="button" className="action-pill gray" onClick={()=>setSessionRestoreAttempt(n=>n+1)}>Retry connection</button>}</div><div className="boot-bar"><i/></div></div>;
   if(!authenticated && passwordSetup)return <main className="erp-first-login-shell"><section className="erp-first-login-card" aria-labelledby="erp-first-login-title"><div className="erp-first-login-logo"><img src={logo} alt="DFAB"/></div><span className="erp-first-login-kicker">DFAB OneERP · Employee account setup</span><h1 id="erp-first-login-title">Create your personal password</h1><p>{passwordSetup.invitation?'Your administrator invited you to DFAB OneERP. Choose a personal password to activate your login.':'Your account was provisioned by your ERP administrator. Replace the temporary password before accessing company information.'}</p><p className="erp-first-login-email">{passwordSetup.email}</p><form onSubmit={finishInitialPasswordSetup}><label>New password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.password} onChange={e=>setPasswordDraft(v=>({...v,password:e.target.value}))} placeholder="At least 12 characters"/></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.confirm} onChange={e=>setPasswordDraft(v=>({...v,confirm:e.target.value}))} placeholder="Repeat your new password"/></label><small>Use 12 or more characters with letters and numbers. Use a unique password you have not used elsewhere.</small>{passwordSetupError&&<p className="erp-first-login-error" role="alert">{passwordSetupError}</p>}<button type="submit" disabled={passwordSetupLoading}>{passwordSetupLoading?'Saving securely…':'Save password'}</button><button type="button" className="erp-first-login-secondary" disabled={passwordSetupLoading} onClick={cancelInitialPasswordSetup}>Return to login</button></form></section></main>;
   if(!authenticated && adminPreviewOpen)return <AdminPreview publicMode={!allowAdminPreview} onClose={()=>setAdminPreviewOpen(false)}/>;
   if(!authenticated)return <main className={`dfab-login-stage ${lampOn?'lamp-on':'lamp-off'}`}><LoginWelding active={lampOn} onToggle={()=>{setLampOn(value=>!value);setShowLoginPassword(false);}}/><section className="dfab-login-side"><div className={`dfab-login-spotlight ${lampOn?'visible':''}`}><div className="spotlight-rim"/><div className={`weld-spark-burst ${lampOn?'active':''}`} aria-hidden="true"><span className="spark-core"/><span className="spark-ring"/><i/><i/><i/><i/><i/><i/></div><div className={`dfab-login-card-shell ${lampOn?'revealed':'prelit'}`}><form className={`dfab-login-card ${lampOn?'card-live':'card-muted'}`} onSubmit={login}><div className="dfab-login-head"><span>DFAB OneERP</span><h1>Welcome back</h1><p>Sign in to continue into the production workspace.</p></div><div className="login-status-row"><span><BadgeCheck size={14}/> Persistent secure session</span><span><MonitorCog size={14}/> Premium production workspace</span></div><label>Email<input type="email" autoFocus={lampOn} autoComplete="username" onFocus={event=>event.currentTarget.select()} value={loginValues.userId} onChange={e=>setLoginValues(v=>({...v,userId:e.target.value}))} placeholder="name@company.com" readOnly={!lampOn} disabled={!lampOn}/></label><div className="login-password-field"><label htmlFor="employee-login-password">Password</label><div className="login-password-control"><input id="employee-login-password" autoComplete="current-password" type={showLoginPassword?'text':'password'} value={loginValues.password} onChange={e=>setLoginValues(v=>({...v,password:e.target.value}))} placeholder="Password" readOnly={!lampOn} disabled={!lampOn}/><button type="button" className="login-password-toggle" aria-label={showLoginPassword?'Hide password':'Show password'} aria-controls="employee-login-password" aria-pressed={showLoginPassword} disabled={!lampOn} onClick={()=>setShowLoginPassword(value=>!value)}>{showLoginPassword?<EyeOff size={19} aria-hidden="true"/>:<Eye size={19} aria-hidden="true"/>}</button></div></div>{loginError&&lampOn&&<div className="imantra-login-error" role="alert">{loginError}</div>}{loginMessage&&lampOn&&<div className="erp-login-success" role="status">{loginMessage}</div>}{loginError&&lampOn&&localStorage.getItem('dfab-erp-supabase-session')&&<button type="button" className="action-pill gray" onClick={()=>{setLoginError('');setSessionChecking(true);setSessionRestoreAttempt(value=>value+1);}}>Retry saved session</button>}<button className="dfab-login-submit" type="submit" disabled={authLoading||!lampOn}>{authLoading?'Signing in…':lampOn?'Login to ERP':'Weld to unlock'}</button></form><div className="login-locked-note" role="status"><Zap size={16}/><span>{lampOn?'Welding active · sign in to continue':'Activate the welding torch to illuminate and unlock the login panel.'}</span></div></div></div></section></main>;

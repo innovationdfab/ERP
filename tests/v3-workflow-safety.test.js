@@ -22,8 +22,8 @@ test('rejected downstream records immediately release quantities; drafts reserve
 });
 test('session restoration retains saved tokens on transient network errors',()=>{
  const code=src('../src/main.jsx');
- assert.match(code,/Session restore timed out.*session is retained/);
- assert.match(code,/const definitivelyInvalid=error\?\.status===401\|\|error\?\.status===403/);
+ assert.match(code,/Supabase is responding slowly.*saved session is retained/);
+ assert.match(code,/const definitivelyInvalid=error\?\.status===401;/);
  assert.match(code,/Retry saved session/);
  assert.match(code,/currentTarget\.select\(\)/);
 });

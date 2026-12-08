@@ -8,6 +8,7 @@ const committed = new Map();
 let accessToken = '';
 let sessionRevision = 0;
 let initialized = false;
+/** @type {Promise<unknown>} Queue preserves each operation result and rejection. */
 let writeQueue = Promise.resolve();
 let writeErrors = [];
 

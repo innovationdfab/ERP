@@ -89,6 +89,25 @@ const references={
  'Work Order':[['WO No','Work Order Number','Work Order No','Work Order No.','Ref Work Order Number','Ref WorkOrder No.'],[]],
  'Delivery Challan':[['DC Number'],['DC date']], 'Outsource Issue DC':[['Issue DC'],[]]
 };
+// Preserve a manually entered HSN, otherwise inherit the classification from
+// the existing product master. Never guess a tax classification.
+export function resolveLineHsn(line,products,detailsByCode){
+ if(String(line.hsn||'').trim())return String(line.hsn).trim();
+ const master=(products||[]).find(r=>Array.isArray(r)&&(String(r[0]||'').trim().toLowerCase()===String(line.code||'').trim().toLowerCase()||String(r[1]||'').trim().toLowerCase()===String(line.description||'').trim().toLowerCase()));
+ if(!master)return '';
+ const details=detailsByCode?.[master[0]]||{};
+ return String(details.hsn||details.hsnCode||details['HSN Code']||'').trim();
+}
+export function sourceLineHsn(line){
+ return resolveLineHsn(line,readStored('dfab-erp-products-v3',[]),readStored('dfab-erp-products-details-v1',{}));
+}
+export function datePlusDays(date,days=30){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return '';
+ const start=new Date(`${date}T12:00:00Z`);
+ if(!Number.isFinite(start.getTime()))return '';
+ start.setUTCDate(start.getUTCDate()+days);
+ return start.toISOString().slice(0,10);
+}
 const supplierModules=new Set(['Purchase Orders','Purchase Indents','GRN','Purchase','Outsource Issue DC','Outsource Receipt','Inward QC','Inward Quality','Inward Quality Rejection']);
 export function sourceUsesSameParty(source,target){
  // Reference labels call some customer job-work/dispatch accounts Vendor.
@@ -173,11 +192,37 @@ export function applyFetch(target,source,selection,documents){
   result.fetch={...result.fetch,indentMaterialMode:'bom-or-manual',bomMissing:exploded.unmatched.map(row=>row.code||row.description)};
   result.header={...result.header,'Indent Remarks':exploded.unmatched.length?`No approved BOM for: ${exploded.unmatched.map(row=>row.code||row.description).join(', ')}. Add the missing raw-material lines manually before submitting. Contract finished items must not be ordered as materials.`:'Raw materials expanded from approved production BOM.'};
  }
+ // Inherit product HSN only where the source did not already supply it.
+ result.lines=result.lines.map(line=>({...line,hsn:sourceLineHsn(line)}));
+ if(target.module==='Sales Invoice'){
+  const hasDefaultDue=!target.number&&target.header?.['Due Date']===target.date&&String(target.header?.['Credit Days'])==='0';
+  const rawCredit=result.header['Credit Days'];
+  const credit=Number(rawCredit);
+  const days=hasDefaultDue?30:Number.isInteger(credit)&&credit>=0&&credit<=3650&&String(rawCredit??'').trim()!==''?credit:30;
+  const provided=source.header?.['Invoice Due Date'];
+  if(hasDefaultDue||!result.header['Due Date']){
+   const useProvided=/^\d{4}-\d{2}-\d{2}$/.test(String(provided||''))&&provided>=result.date;
+   const due=useProvided?provided:datePlusDays(result.date,days);
+   const resultingDays=useProvided?Math.round((Date.parse(`${due}T12:00:00Z`)-Date.parse(`${result.date}T12:00:00Z`))/86400000):days;
+   result.header={...result.header,'Credit Days':String(resultingDays),'Due Date':due};
+  }
+ }
  result.total=documentAmounts(result).gross;
  return result;
 }
 export function validateFetchedDocument(doc,documents){
  if(!doc.fetch)return '';
+ if(doc.module==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.source?.module)){
+  const source=documents.find(d=>sameSource(doc,d));
+  if(source){
+   const finished=source.lines||[];
+   const invalid=(doc.lines||[]).find(line=>finished.some(original=>
+    (line.code&&original.code&&String(line.code).trim().toLowerCase()===String(original.code).trim().toLowerCase())||
+    (line.description&&original.description&&String(line.description).trim().toLowerCase()===String(original.description).trim().toLowerCase())
+   ));
+   if(invalid)return `Purchase Indent contains finished item ${invalid.code||invalid.description}. Re-fetch from the source to explode its approved BOM, or enter raw-material lines manually.`;
+  }
+ }
  if(doc.module==='Purchase Indents'&&doc.fetch.indentMaterialMode){
   const source=documents.find(d=>sameSource(doc,d));
   const issue=fetchSourceIssue(source,doc.module);if(issue)return issue;
