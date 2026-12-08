@@ -799,6 +799,7 @@ function enterpriseDashboardData(access){
 }
 
 function HomePage({goToPage,access}){
+  const dashboardData=enterpriseDashboardData(access);
   const stats=[['Products','dfab-erp-products-v3',productLiveRows(),'Products',Package],['Customers','dfab-erp-customers-v2',customerRows,'Customers',Users],['Vendors','dfab-erp-vendors-v2',vendorRows,'Vendors',Building2],['Work orders','dfab-erp-Work Order',seeds['Work Order']||[],'Work Order',Factory]];
   const guidance=buildHomeSuggestions(goToPage);
   const flowHealth=[
@@ -817,7 +818,7 @@ function HomePage({goToPage,access}){
       <div className="home-flow-health">{flowHealth.map(item=><div key={item.label}><small>{item.label}</small><b>{item.value}</b></div>)}</div>
     </section>
 
-    <section className="sap-exec-strip" aria-label="Executive process status">{(()=>{const d=enterpriseDashboardData(access);return [
+    <section className="sap-exec-strip" aria-label="Executive process status">{(()=>{const d=dashboardData;return [
       ['My Inbox',d.pendingApprovals,'Pending approvals','Pending Approvals',BadgeCheck,'critical'],
       ['Sales Orders',d.activeSales,'All sales orders','Sales Orders',ShoppingCart,'info'],
       ['Purchase Orders',d.openPO,'All purchase orders','Purchase Orders',CreditCard,'warning'],
@@ -835,7 +836,7 @@ function HomePage({goToPage,access}){
           ['Purchase control','Purchase Orders',ShoppingCart,'purchase',arrayRows('dfab-erp-Purchase Orders').length],
           ['Production','Work Order',Factory,'production',arrayRows('dfab-erp-Work Order').length],
           ['Quality','Inward QC',BadgeCheck,'quality',arrayRows('dfab-erp-Inward QC').length],
-          ['Approvals','Pending Approvals',ShieldCheck,'approval',d.pendingApprovals],
+          ['Approvals','Pending Approvals',ShieldCheck,'approval',dashboardData.pendingApprovals],
           ['Inventory','Material Issue',StockIcon,'inventory',arrayRows('dfab-erp-Material Issue').length]
         ].map(([label,page,Icon,tone,count])=><button className={`home-command-tile ${tone}`} key={label} onClick={()=>goToPage(page)}><span className="command-tile-icon"><Icon size={18}/></span><span className="command-tile-copy"><small>{label}</small><b>{Number(count||0).toLocaleString('en-IN')}</b><em>Open module</em></span><ArrowUpRight size={14}/></button>)}
       </div>

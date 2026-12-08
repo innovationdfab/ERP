@@ -11,7 +11,7 @@ test('SPA rewrite handles refresh without catching the API namespace',()=>{
 });
 test('dashboard approvals card shares the inbox count',()=>{
  const source=read('src/main.jsx');
- assert.match(source,/\['Approvals','Pending Approvals',ShieldCheck,'approval',d\.pendingApprovals\]/);
+ assert.match(source,/\['Approvals','Pending Approvals',ShieldCheck,'approval',dashboardData\.pendingApprovals\]/);
  assert.match(source,/pendingApprovals:pendingDocuments\(access\)\.filter\(row=>!row\.unresolved\)\.length/);
 });
 test('login text follows the welding unlock state and restores have a deadline',()=>{
