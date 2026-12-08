@@ -10,6 +10,12 @@ export default function TestRecordGovernance(){
   const inventory=useMemo(()=>{void tick;return testRecordInventory();},[tick]);
   const filtered=inventory.filter(item=>(mode==='all'||mode==='test'&&item.is_test||mode==='archived'&&item.archived||mode==='unmarked'&&!item.is_test)&&`${item.label} ${item.storageKey}`.toLowerCase().includes(search.toLowerCase())).slice(0,200);
   const counts={test:inventory.filter(item=>item.is_test&&!item.archived).length,archived:inventory.filter(item=>item.archived).length};
+  // Candidates only. The administrator must review and type the exact batch
+  // confirmation before anything is classified or archived.
+  const qaCandidates=inventory.filter(item=>!item.archived&&(
+    /QA TEST CUSTOMER|QA TEST VENDOR/i.test(item.label)||
+    /(?:SQ\/26-27\/00001|QT\/26\/0098|QT\/26\/0099|DC\/26\/0750)/i.test(item.label)
+  ));
   const act=async(item,patch,verb)=>{
     const code=`${verb.toUpperCase()} ${item.label.split(' · ')[0]}`;
     const accepted=await askTypedConfirmation(`${verb} this record? ${verb==='Archive'?'It will disappear from registers, dashboards, reports and source pickers. The underlying record and audit history will be preserved.':'This change will affect its classification, not delete the original record.'}`,code);
@@ -49,6 +55,7 @@ export default function TestRecordGovernance(){
     </div>
     <div className="admin-tools" style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
       <button type="button" className="action-pill gray" disabled={Boolean(busy)} onClick={()=>setSelected(filtered.filter(item=>!item.archived).map(item=>item.id))}>Select matching records</button>
+      <button type="button" className="action-pill gray" disabled={Boolean(busy)||!qaCandidates.length} onClick={()=>{setSelected(qaCandidates.map(item=>item.id));setMessage(`${qaCandidates.length} known QA candidates selected. Review, mark as test, then archive with typed confirmation.`);}}>Select known QA candidates ({qaCandidates.length})</button>
       <button type="button" className="action-pill blue" disabled={Boolean(busy)||!selectedUnmarked.length} onClick={flagBatch}>Mark selected as QA/test ({selectedUnmarked.length})</button>
       <button type="button" className="action-pill gray" disabled={Boolean(busy)} onClick={()=>setSelected(inventory.filter(item=>item.is_test&&!item.archived).map(item=>item.id))}>Select all flagged test records</button>
       <button type="button" className="action-pill red" disabled={Boolean(busy)||!selectedTests.length} onClick={archiveBatch}>Archive selected QA records ({selectedTests.length})</button>

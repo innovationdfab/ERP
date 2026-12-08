@@ -16,7 +16,7 @@ export function createSessionRefresh({read,write,remove,refresh,notify,lock=task
   };
   const expiry=saved=>Number(saved.expires_at)||Number(claims(saved.access_token).exp)||0;
   const owned=(token,saved)=>token===saved?.access_token||aliases.has(token)||sameSession(token,saved?.access_token);
-  const expired=error=>[401,403].includes(error.status)&&/refresh|invalid_grant|session.*(?:missing|not found|expired)|invalid.*token/i.test(error.message+' '+(error.code||''));
+  const expired=error=>error?.status===401&&/refresh|invalid_grant|session.*(?:missing|not found|expired)|invalid.*token/i.test(error.message+' '+(error.code||''));
   const expire=saved=>{
     if(read()?.access_token!==saved.access_token)return;
     remove();aliases.clear();currentToken='';notify();
@@ -27,7 +27,7 @@ export function createSessionRefresh({read,write,remove,refresh,notify,lock=task
     const expires=expiry(saved);
     if(force&&token!==saved.access_token&&(!expires||expires*1000>now()))return saved.access_token;
     if(!force&&(!expires||expires*1000-now()>60000))return saved.access_token;
-    if(!saved.refresh_token){if(force||expires&&expires*1000<=now()){expire(saved);throw new Error('Your login session ended. Sign in again.');}return saved.access_token;}
+    if(!saved.refresh_token){if(force||expires&&expires*1000<=now())throw new Error('Session refresh is unavailable. Your saved session is retained; retry the connection or sign in again.');return saved.access_token;}
     if(pending)return pending;
     pending=lock(async()=>{
       const latest=read();
@@ -37,7 +37,15 @@ export function createSessionRefresh({read,write,remove,refresh,notify,lock=task
       if(!force&&expiry(latest)*1000-now()>60000)return latest.access_token;
       let renewed;
       try{renewed=await refresh(latest.refresh_token);}
-      catch(error){if(expired(error))expire(latest);throw error;}
+      catch(error){
+        if(expired(error)){expire(latest);throw error;}
+        // Retry network/transient server failures once; never throw away a
+        // refresh token that may still be valid.
+        if(![401,403].includes(error?.status)){
+          try{renewed=await refresh(latest.refresh_token);}
+          catch(retryError){if(expired(retryError))expire(latest);throw retryError;}
+        }else throw error;
+      }
       if(!renewed?.access_token||!renewed?.refresh_token)throw new Error('Supabase did not return a complete refreshed session. Try again.');
       if(read()?.access_token!==latest.access_token)throw new Error('The login session changed while it was being renewed.');
       const next={...latest,access_token:renewed.access_token,refresh_token:renewed.refresh_token,

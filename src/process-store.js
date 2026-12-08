@@ -96,6 +96,9 @@ export async function forwardProcessDocument(doc,target,configs){
  const selected=Object.fromEntries(available.filter(a=>a.pending>0).map(a=>[a.line.id,String(a.pending)]));
  if(!Object.keys(selected).length)throw new Error('All source items have already been assigned to this stage.');
  const targetDoc=applyFetch(freshDocument(target,doc.flow),doc,selected,documents);if(doc.is_test)targetDoc.is_test=true;
+ if(target==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.module)){
+  pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;
+ }
  if(schemas[target]?.party&&!targetDoc.party){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
  targetDoc.number='__ERP_PENDING_NUMBER__';
  const snapshot=snapshotForEdit(),changes={},expected={};

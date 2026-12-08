@@ -26,6 +26,19 @@ export function setTestCreationMode(enabled){
 }
 
 const normalize=value=>String(value??'').trim();
+// These exact QA identities were explicitly identified for isolation. A saved
+// administrator override (including false) always takes precedence.
+const confirmedQaReferences=new Set(['SQ/26-27/00001','QT/26/0098','QT/26/0099','DC/26/0750']);
+export function isConfirmedQaRecord(storageKey,record){
+ const row=record?.legacyRow||record;
+ const ref=record?.number??(Array.isArray(row)?row[storageKey==='dfab-erp-sales-invoices-v2'?1:0]:row?.code);
+ if(confirmedQaReferences.has(normalize(ref).toUpperCase()))return true;
+ if(MASTER_KEYS.has(storageKey)&&Array.isArray(row)){
+  const name=normalize(row[1]).toUpperCase();
+  return name==='QA TEST CUSTOMER - DO NOT PROCESS'||name==='QA TEST VENDOR - DO NOT ORDER';
+ }
+ return false;
+}
 const metadata=()=>flags;
 export function testRecordId(storageKey,record){
   const row=record?.legacyRow||record;
@@ -37,7 +50,7 @@ export function testRecordStatus(storageKey,record){
   const otherKey=storageKey.startsWith('dfab-process-')?`dfab-erp-${storageKey.slice('dfab-process-'.length)}`:storageKey.startsWith('dfab-erp-')?`dfab-process-${storageKey.slice('dfab-erp-'.length)}`:'';
   const alias=otherKey?metadata()[testRecordId(otherKey,record)]||{}:{};
   const stored=metadata()[key]||{};
-  return {id:key,is_test:Boolean(stored.is_test??alias.is_test??record?.is_test),archived:Boolean(stored.archived??alias.archived??record?.archived)};
+  return {id:key,is_test:Boolean(stored.is_test??alias.is_test??(record?.is_test||isConfirmedQaRecord(storageKey,record))),archived:Boolean(stored.archived??alias.archived??record?.archived)};
 }
 export function includeTestRecords(){return adminCanInclude&&includeTests;}
 export async function loadTestRecordFlags(accessToken){

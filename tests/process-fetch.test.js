@@ -100,7 +100,16 @@ test('every supported Fetch source transfers real item values and lineage throug
    const choices=['manufacturing','labour'].flatMap(flow=>[false,true].map(productionIncluded=>({...s,flow,productionIncluded})));
    s=choices.find(candidate=>nextStages(candidate).includes(module));assert.ok(s,`${kind} → ${module}`);
   }
-  const next=applyFetch(freshDocument(module),s,{a:2},[s]);assert.equal(next.lines[0].code,'P1');assert.equal(next.lines[0].rate,'100');assert.equal(next.lines[0].quantity,'2');assert.equal(next.lines[0].drawing,'D1');assert.equal(next.source.module,kind);assert.equal(next.source.number,s.number);assert.equal(next.references[kind],s.number);assert.equal(next.status,'DRAFT');assert.equal(validateFetchedDocument(next,[s]),'');covered++;
+  const next=applyFetch(freshDocument(module),s,{a:2},[s]);
+  if(module==='Purchase Indents'&&['Sales Orders','Work Order'].includes(kind)){
+   // Procurement must never copy the finished assembly into a raw-material order.
+   assert.equal(next.lines[0].code,'');
+   assert.match(next.header['Indent Remarks'],/No approved BOM/);
+   assert.match(validateFetchedDocument(next,[s]),/Enter raw-material lines/);
+  }else{
+   assert.equal(next.lines[0].code,'P1');assert.equal(next.lines[0].rate,'100');assert.equal(next.lines[0].quantity,'2');assert.equal(next.lines[0].drawing,'D1');assert.equal(validateFetchedDocument(next,[s]),'');
+  }
+  assert.equal(next.source.module,kind);assert.equal(next.source.number,s.number);assert.equal(next.references[kind],s.number);assert.equal(next.status,'DRAFT');covered++;
  }
  assert.ok(covered>=20);
 });

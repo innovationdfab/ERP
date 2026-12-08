@@ -1,3 +1,5 @@
+import {readStored} from './erp-utils.js';
+import {explodePurchaseIndent} from './purchase-indent-bom.js';
 import {schemas,nextStages,OWNERS} from './process-schema.js';
 import {imantraReferenceSource} from './imantra-integration.js';
 import {canForward,documentAmounts,roundMoney} from './process-rules.js';
@@ -164,11 +166,26 @@ export function applyFetch(target,source,selection,documents){
    result.fetch.financial={module:financial.module,number:financial.number,fraction,amounts:amounts.map(roundMoney),adjustment:roundMoney(adjustment),charges:structuredClone(result.charges)};
   }
  }
+ if(target.module==='Purchase Indents'&&['Sales Orders','Work Order'].includes(source.module)){
+  const exploded=explodePurchaseIndent(lines,readStored('dfab-erp-production-bom-v2',[]),readStored('dfab-erp-bom-details-v1',{}),readStored('dfab-erp-products-v3',[]));
+  // An unlinked finished part must never be sent to purchasing as raw material.
+  result.lines=[...exploded.lines,...exploded.unmatched.map(finished=>({...lines[0],id:crypto.randomUUID(),code:'',description:'',quantity:'1',sourceLineId:undefined,rootLineId:undefined,rate:'0',cgst:'0',sgst:'0',igst:'0',remarks:`Add raw material for ${finished.code||finished.description}`}))];
+  result.fetch={...result.fetch,indentMaterialMode:'bom-or-manual',bomMissing:exploded.unmatched.map(row=>row.code||row.description)};
+  result.header={...result.header,'Indent Remarks':exploded.unmatched.length?`No approved BOM for: ${exploded.unmatched.map(row=>row.code||row.description).join(', ')}. Add the missing raw-material lines manually before submitting. Contract finished items must not be ordered as materials.`:'Raw materials expanded from approved production BOM.'};
+ }
  result.total=documentAmounts(result).gross;
  return result;
 }
 export function validateFetchedDocument(doc,documents){
  if(!doc.fetch)return '';
+ if(doc.module==='Purchase Indents'&&doc.fetch.indentMaterialMode){
+  const source=documents.find(d=>sameSource(doc,d));
+  const issue=fetchSourceIssue(source,doc.module);if(issue)return issue;
+  if(doc.lines.some(line=>!String(line.code||line.description||'').trim()))return 'Enter raw-material lines; do not indent the finished Sales Order item.';
+  const products=readStored('dfab-erp-products-v3',[]);
+  for(const line of doc.lines){const product=products.find(p=>Array.isArray(p)&&(String(p[0]).toLowerCase()===String(line.code||'').toLowerCase()||String(p[1]).toLowerCase()===String(line.description||'').toLowerCase()));if(product&&/FINISHED GOOD/i.test(String(product[2]||'')))return `Indent line ${line.code||line.description} is a finished product. Select raw material.`;}
+  return '';
+ }
  const source=documents.find(d=>sameSource(doc,d));
  const issue=fetchSourceIssue(source,doc.module);if(issue)return issue;
  const availability=fetchAvailability(source,doc.module,documents,doc.number);
