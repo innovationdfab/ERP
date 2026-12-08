@@ -48,7 +48,7 @@ test('temporary password session is blocked by Supabase RLS org and ERP role hel
 test('sign-in and refresh both check initial-password flag before reading ERP data',()=>{
  const main=read('src/main.jsx');
  assert.equal((main.match(/if\(requiresInitialPasswordChange\(identity\)\)/g)||[]).length,2);
- assert.match(main,/await getAuthUser\(auth\.access_token\)/);
+ assert.match(main,/await retryTransient\(\(\)=>getAuthUser\(auth\.access_token\)\)/);
  assert.match(main,/await getAuthUser\(token\)/);
  assert.match(main,/action:'change-initial-password'/);
  assert.match(main,/if\(!authenticated && passwordSetup\)return/);

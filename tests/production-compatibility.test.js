@@ -20,7 +20,7 @@ test('draft sources are hidden and passed inward QC can feed manufacturing work 
 test('release requires physical QC and dispatch lineage while drafts remain editable',()=>{
  assert.match(validateReleaseChain(valid('Delivery Challan'),[]),/outward QC/);
  assert.match(validateReleaseChain(valid('Sales Invoice'),[]),/challan/);
- assert.match(validateReleaseChain(valid('Work Order'),[]),/inward QC/);
+ assert.equal(validateReleaseChain(valid('Work Order'),[]),'');
  assert.equal(validateReleaseChain({...valid('Sales Invoice'),status:'DRAFT'},[]),'');
 });
 test('inspection measurement limits are checked before a passed release',()=>{

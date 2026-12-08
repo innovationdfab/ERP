@@ -137,7 +137,7 @@ export function validateReleaseChain(doc,documents){
  const find=module=>documents.find(d=>d.module===module&&d.number===(doc.source?.module===module?doc.source.number:doc.references?.[module]));
  const passed=module=>find(module)?.status==='PASSED'&&find(module)?.inspection?.result==='Passed';
  if(['Inward QC','Inward Quality','Outward QC','In-process QC','Job Work QC','Production Output','Material Issue','Outsource Receipt','Outsource Issue DC','GRN'].includes(doc.module)&&!doc.source)return 'Fetch the released source document before release.';
- if((doc.module==='Work Order'||doc.module==='Sales Orders'&&doc.flow==='labour')&&!passed('Inward QC'))return 'Fetch passed inward QC before releasing the manufacturing work order.';
+ if(doc.module==='Sales Orders'&&doc.flow==='labour'&&!passed('Inward QC'))return 'Fetch passed inward QC before releasing the manufacturing work order.';
  if(['Delivery Challan','Job Work Return DC'].includes(doc.module)&&!passed('Outward QC'))return 'Fetch passed outward QC before releasing the delivery challan.';
  if(doc.module==='Purchase'&&find('GRN')?.status!=='ACCEPTED')return 'Fetch an accepted GRN after inward QC before posting the purchase invoice.';
  if(doc.module==='Sales Invoice'){

@@ -53,9 +53,9 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
  const doc=structuredClone(input);
  if(!doc.number&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
- const validation=validateDocument(doc,{draft:doc.status==='DRAFT'});if(validation)throw new Error(validation);
+ const validation=validateDocument(doc,{draft:['DRAFT','REJECTED'].includes(doc.status)});if(validation)throw new Error(validation);
  const chainIssue=validateReleaseChain(doc,allProcessDocuments(configs));if(chainIssue)throw new Error(chainIssue);
- const fetchIssue=validateFetchedDocument(doc,allProcessDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
+ const fetchIssue=doc.status==='REJECTED'?'':validateFetchedDocument(doc,allProcessDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
  doc.header={...doc.header,'Next Task Assigned to':doc.assignment?.user||'','Target Date':doc.assignment?.due||''};
  const needsNumber=!doc.number;
  if(needsNumber)doc.number='__ERP_PENDING_NUMBER__';
@@ -95,7 +95,7 @@ export async function forwardProcessDocument(doc,target,configs){
  const documents=allProcessDocuments(configs),available=fetchAvailability(doc,target,documents);
  const selected=Object.fromEntries(available.filter(a=>a.pending>0).map(a=>[a.line.id,String(a.pending)]));
  if(!Object.keys(selected).length)throw new Error('All source items have already been assigned to this stage.');
- const targetDoc=applyFetch(freshDocument(target,doc.flow),doc,selected,documents);
+ const targetDoc=applyFetch(freshDocument(target,doc.flow),doc,selected,documents);if(doc.is_test)targetDoc.is_test=true;
  if(schemas[target]?.party&&!targetDoc.party){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
  targetDoc.number='__ERP_PENDING_NUMBER__';
  const snapshot=snapshotForEdit(),changes={},expected={};
@@ -118,10 +118,13 @@ export function requestProcessOpen(module,number){pendingOpen={module,number};}
 
 export async function deleteProcessDocument(doc){
  const snapshot=snapshotForEdit(),links=snapshot['dfab-workflow-links-v1']||[];
- if(links.some(l=>l.reference===doc.number||l.created===doc.number))throw new Error('Linked documents cannot be deleted.');
+ const outgoing=links.some(l=>l.from===doc.module&&l.reference===doc.number);
+ const incoming=links.some(l=>l.to===doc.module&&l.created===doc.number);
+ if(outgoing||incoming&&doc.status!=='DRAFT')throw new Error('Only unprocessed draft documents with no downstream children can be deleted. Reject a document to release its reservations without deleting its history.');
  if(paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be deleted.');
  const key=sideKey(doc.module),rowsKey=rowKey(doc.module),saved={...(snapshot[key]||{})};delete saved[doc.number];
  const changes={[key]:saved,[rowsKey]:(snapshot[rowsKey]||[]).filter(r=>r[doc.module==='Sales Invoice'?1:0]!==doc.number)},expected={[key]:snapshot[key]??null,[rowsKey]:snapshot[rowsKey]??null};
+ if(incoming){const linkKey='dfab-workflow-links-v1';changes[linkKey]=links.filter(l=>!(l.to===doc.module&&l.created===doc.number));expected[linkKey]=snapshot[linkKey]??null;}
  if(doc.module==='Sales Invoice'){const details='dfab-invoice-details-v1',next={...(snapshot[details]||{})};delete next[doc.number];changes[details]=next;expected[details]=snapshot[details]??null;}
  await commitProcessChanges(changes,expected,'delete');
 }

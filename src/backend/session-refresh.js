@@ -16,7 +16,7 @@ export function createSessionRefresh({read,write,remove,refresh,notify,lock=task
   };
   const expiry=saved=>Number(saved.expires_at)||Number(claims(saved.access_token).exp)||0;
   const owned=(token,saved)=>token===saved?.access_token||aliases.has(token)||sameSession(token,saved?.access_token);
-  const expired=error=>[400,401].includes(error.status)&&/refresh|invalid_grant|session.*(?:missing|not found|expired)|invalid.*token/i.test(error.message+' '+(error.code||''));
+  const expired=error=>[401,403].includes(error.status)&&/refresh|invalid_grant|session.*(?:missing|not found|expired)|invalid.*token/i.test(error.message+' '+(error.code||''));
   const expire=saved=>{
     if(read()?.access_token!==saved.access_token)return;
     remove();aliases.clear();currentToken='';notify();

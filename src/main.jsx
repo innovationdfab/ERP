@@ -400,7 +400,7 @@ function App(){
     }
     return access;
   };
-  const [loginValues,setLoginValues]=useState({userId:localStorage.getItem('dfab-erp-user-email')||'',password:''});
+  const [loginValues,setLoginValues]=useState({userId:'',password:''});
   const [authLoading,setAuthLoading]=useState(false);
   const [loginError,setLoginError]=useState('');
   const [loginMessage,setLoginMessage]=useState('');
@@ -455,11 +455,18 @@ function App(){
     let cancelled=false;
     const deadline=window.setTimeout(()=>{
       cancelled=true;
-      setSessionChecking(false);setAuthLoading(false);setAuthenticated(false);
-      setCloudAccessToken('');setAdminToken('');setAdminAccess(null);
+      // A slow network does not invalidate an otherwise valid Supabase session.
+      setSessionChecking(false);setAuthLoading(false);
       setLampOn(true);
-      setLoginError('Session could not be restored — please sign in.');
+      setLoginError('Session restore timed out. Your saved session is retained. Retry the connection.');
     },8000);
+    const retryTransient=async operation=>{
+      try{return await operation();}catch(error){
+        if(error?.status===401||error?.status===403)throw error;
+        if(cancelled)throw error;
+        return operation();
+      }
+    };
     const restore=async()=>{
       // An administrator invitation takes precedence over any previous local session.
       if(new URLSearchParams(window.location.hash.replace(/^#/,'' )).get('type')==='invite'){window.clearTimeout(deadline);setSessionChecking(false);return;}
@@ -469,9 +476,9 @@ function App(){
       try{
         const saved=JSON.parse(savedRaw);
         let auth=saved;
-        if(saved.refresh_token)auth=await refreshSession(saved.refresh_token);
+        if(saved.refresh_token)auth=await retryTransient(()=>refreshSession(saved.refresh_token));
         if(!auth?.access_token)throw new Error('No valid session');
-        const identity=await getAuthUser(auth.access_token);
+        const identity=await retryTransient(()=>getAuthUser(auth.access_token));
         if(cancelled)return;
         const email=identity?.email||saved.user||localStorage.getItem('dfab-erp-user-email')||'';
         const storedSession={access_token:auth.access_token,refresh_token:auth.refresh_token||saved.refresh_token||'',expires_at:auth.expires_at||null,user:email};
@@ -484,9 +491,9 @@ function App(){
           return;
         }
         setCloudAccessToken(auth.access_token);
-        const permissions=await establishAdminAccess(auth.access_token);
+        const permissions=await retryTransient(()=>establishAdminAccess(auth.access_token));
         if(cancelled)return;
-        await initializeCloudStore(auth.access_token);
+        await retryTransient(()=>initializeCloudStore(auth.access_token));
         try{await loadTestRecordFlags(auth.access_token);}catch{setToast('Test-record isolation is unavailable. Apply the additive Supabase test-record migration.');}
         const restored=permissions.is_admin?await restorePreviousErpDataOnce():{restored:false};
         if(restored.restored)await initializeCloudStore(auth.access_token);
@@ -498,9 +505,13 @@ function App(){
         if(restored.restored)setToast(`Supabase synced: ${verifiedData.products} products · ${verifiedData.customers} customers · ${verifiedData.vendors} vendors · ${verifiedData.invoices} invoices`);
       }catch(error){
         if(cancelled)return;
-        setLampOn(true);setLoginError('Session could not be restored — please sign in. '+(error?.message||''));
-        localStorage.removeItem('dfab-erp-supabase-session');
-        setCloudAccessToken('');setAdminToken('');setAdminAccess(null);
+        setLampOn(true);
+        const definitivelyInvalid=error?.status===401||error?.status===403;
+        setLoginError(definitivelyInvalid?'Session expired or access denied — please sign in.':`Session restore could not reach Supabase. Your session was kept; retry connection. ${error?.message||''}`);
+        if(definitivelyInvalid){
+          localStorage.removeItem('dfab-erp-supabase-session');
+          setCloudAccessToken('');setAdminToken('');setAdminAccess(null);
+        }
       }finally{window.clearTimeout(deadline);if(!cancelled){setAuthLoading(false);setSessionChecking(false)}}
     };
     restore();return()=>{cancelled=true;window.clearTimeout(deadline)};
@@ -513,12 +524,10 @@ function App(){
       setLoginValues(values=>({...values,password:''}));setLampOn(true);
       setLoginError('Your login session ended. Sign in again.');
     };
-    const timer=setInterval(renew,30000);
-    window.addEventListener('focus',renew);window.addEventListener('online',renew);
-    document.addEventListener('visibilitychange',renew);window.addEventListener('erp-session-expired',expired);
+    const timer=setInterval(renew,600000);
+    window.addEventListener('erp-session-expired',expired);
     renew();
-    return()=>{clearInterval(timer);window.removeEventListener('focus',renew);window.removeEventListener('online',renew);
-      document.removeEventListener('visibilitychange',renew);window.removeEventListener('erp-session-expired',expired);};
+    return()=>{clearInterval(timer);window.removeEventListener('erp-session-expired',expired);};
   },[authenticated]);
   // Refresh the current published document routes when an employee returns to the ERP.
   // This is read-only and does not touch existing records or change page state.
@@ -647,7 +656,7 @@ function App(){
   if(sessionChecking)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>Restoring secure session</span></div><div className="boot-bar"><i/></div></div>;
   if(!authenticated && passwordSetup)return <main className="erp-first-login-shell"><section className="erp-first-login-card" aria-labelledby="erp-first-login-title"><div className="erp-first-login-logo"><img src={logo} alt="DFAB"/></div><span className="erp-first-login-kicker">DFAB OneERP · Employee account setup</span><h1 id="erp-first-login-title">Create your personal password</h1><p>{passwordSetup.invitation?'Your administrator invited you to DFAB OneERP. Choose a personal password to activate your login.':'Your account was provisioned by your ERP administrator. Replace the temporary password before accessing company information.'}</p><p className="erp-first-login-email">{passwordSetup.email}</p><form onSubmit={finishInitialPasswordSetup}><label>New password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.password} onChange={e=>setPasswordDraft(v=>({...v,password:e.target.value}))} placeholder="At least 12 characters"/></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.confirm} onChange={e=>setPasswordDraft(v=>({...v,confirm:e.target.value}))} placeholder="Repeat your new password"/></label><small>Use 12 or more characters with letters and numbers. Use a unique password you have not used elsewhere.</small>{passwordSetupError&&<p className="erp-first-login-error" role="alert">{passwordSetupError}</p>}<button type="submit" disabled={passwordSetupLoading}>{passwordSetupLoading?'Saving securely…':'Save password'}</button><button type="button" className="erp-first-login-secondary" disabled={passwordSetupLoading} onClick={cancelInitialPasswordSetup}>Return to login</button></form></section></main>;
   if(!authenticated && adminPreviewOpen)return <AdminPreview publicMode={!allowAdminPreview} onClose={()=>setAdminPreviewOpen(false)}/>;
-  if(!authenticated)return <main className={`dfab-login-stage ${lampOn?'lamp-on':'lamp-off'}`}><LoginWelding active={lampOn} onToggle={()=>{setLampOn(value=>!value);setShowLoginPassword(false);}}/><section className="dfab-login-side"><div className={`dfab-login-spotlight ${lampOn?'visible':''}`}><div className="spotlight-rim"/><div className={`weld-spark-burst ${lampOn?'active':''}`} aria-hidden="true"><span className="spark-core"/><span className="spark-ring"/><i/><i/><i/><i/><i/><i/></div><div className={`dfab-login-card-shell ${lampOn?'revealed':'prelit'}`}><form className={`dfab-login-card ${lampOn?'card-live':'card-muted'}`} onSubmit={login}><div className="dfab-login-head"><span>DFAB OneERP</span><h1>Welcome back</h1><p>Sign in to continue into the production workspace.</p></div><div className="login-status-row"><span><BadgeCheck size={14}/> Persistent secure session</span><span><MonitorCog size={14}/> Premium production workspace</span></div><label>Email<input type="email" autoFocus={lampOn} autoComplete="username" value={loginValues.userId} onChange={e=>setLoginValues(v=>({...v,userId:e.target.value}))} placeholder="name@company.com" readOnly={!lampOn} disabled={!lampOn}/></label><div className="login-password-field"><label htmlFor="employee-login-password">Password</label><div className="login-password-control"><input id="employee-login-password" autoComplete="current-password" type={showLoginPassword?'text':'password'} value={loginValues.password} onChange={e=>setLoginValues(v=>({...v,password:e.target.value}))} placeholder="Password" readOnly={!lampOn} disabled={!lampOn}/><button type="button" className="login-password-toggle" aria-label={showLoginPassword?'Hide password':'Show password'} aria-controls="employee-login-password" aria-pressed={showLoginPassword} disabled={!lampOn} onClick={()=>setShowLoginPassword(value=>!value)}>{showLoginPassword?<EyeOff size={19} aria-hidden="true"/>:<Eye size={19} aria-hidden="true"/>}</button></div></div>{loginError&&lampOn&&<div className="imantra-login-error" role="alert">{loginError}</div>}{loginMessage&&lampOn&&<div className="erp-login-success" role="status">{loginMessage}</div>}<button className="dfab-login-submit" type="submit" disabled={authLoading||!lampOn}>{authLoading?'Signing in…':lampOn?'Login to ERP':'Weld to unlock'}</button></form><div className="login-locked-note" role="status"><Zap size={16}/><span>{lampOn?'Welding active · sign in to continue':'Activate the welding torch to illuminate and unlock the login panel.'}</span></div></div></div></section></main>;
+  if(!authenticated)return <main className={`dfab-login-stage ${lampOn?'lamp-on':'lamp-off'}`}><LoginWelding active={lampOn} onToggle={()=>{setLampOn(value=>!value);setShowLoginPassword(false);}}/><section className="dfab-login-side"><div className={`dfab-login-spotlight ${lampOn?'visible':''}`}><div className="spotlight-rim"/><div className={`weld-spark-burst ${lampOn?'active':''}`} aria-hidden="true"><span className="spark-core"/><span className="spark-ring"/><i/><i/><i/><i/><i/><i/></div><div className={`dfab-login-card-shell ${lampOn?'revealed':'prelit'}`}><form className={`dfab-login-card ${lampOn?'card-live':'card-muted'}`} onSubmit={login}><div className="dfab-login-head"><span>DFAB OneERP</span><h1>Welcome back</h1><p>Sign in to continue into the production workspace.</p></div><div className="login-status-row"><span><BadgeCheck size={14}/> Persistent secure session</span><span><MonitorCog size={14}/> Premium production workspace</span></div><label>Email<input type="email" autoFocus={lampOn} autoComplete="username" onFocus={event=>event.currentTarget.select()} value={loginValues.userId} onChange={e=>setLoginValues(v=>({...v,userId:e.target.value}))} placeholder="name@company.com" readOnly={!lampOn} disabled={!lampOn}/></label><div className="login-password-field"><label htmlFor="employee-login-password">Password</label><div className="login-password-control"><input id="employee-login-password" autoComplete="current-password" type={showLoginPassword?'text':'password'} value={loginValues.password} onChange={e=>setLoginValues(v=>({...v,password:e.target.value}))} placeholder="Password" readOnly={!lampOn} disabled={!lampOn}/><button type="button" className="login-password-toggle" aria-label={showLoginPassword?'Hide password':'Show password'} aria-controls="employee-login-password" aria-pressed={showLoginPassword} disabled={!lampOn} onClick={()=>setShowLoginPassword(value=>!value)}>{showLoginPassword?<EyeOff size={19} aria-hidden="true"/>:<Eye size={19} aria-hidden="true"/>}</button></div></div>{loginError&&lampOn&&<div className="imantra-login-error" role="alert">{loginError}</div>}{loginMessage&&lampOn&&<div className="erp-login-success" role="status">{loginMessage}</div>}{loginError&&lampOn&&localStorage.getItem('dfab-erp-supabase-session')&&<button type="button" className="action-pill gray" onClick={()=>window.location.reload()}>Retry saved session</button>}<button className="dfab-login-submit" type="submit" disabled={authLoading||!lampOn}>{authLoading?'Signing in…':lampOn?'Login to ERP':'Weld to unlock'}</button></form><div className="login-locked-note" role="status"><Zap size={16}/><span>{lampOn?'Welding active · sign in to continue':'Activate the welding torch to illuminate and unlock the login panel.'}</span></div></div></div></section></main>;
   if(booting)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>Preparing enterprise workspace</span></div><div className="boot-bar"><i/></div></div>;
   if(window.location.pathname.startsWith('/print/'))return <ProcessPrintPage configs={coreConfigs} canView={canVisitPage}/>;
   return <div className="app-shell premium-motion-root">
@@ -686,7 +695,7 @@ function renderPage(activePage,ctx){
   const transactionConfigs=Object.fromEntries(Object.entries(coreConfigs).map(([page,config])=>[page,{...config,workflowOverride:ctx.workflowOverrides?.[page]}]));
   if(Object.hasOwn(extensionPages,activePage))return <ErpExtensions title={activePage} access={ctx.adminAccess} readDocuments={getReferenceRecords} readRows={arrayRows} readDetails={objectRows} goToPage={ctx.goToPage} configs={transactionConfigs}/>;
   if(activePage==='Admin Control'&&!ctx.adminAccess?.is_admin)return <main className="content page-shell admin-root"><div className="admin-title-row"><div><span className="admin-eyebrow">DFAB ONEERP · ADMINISTRATION</span><h1>Admin Control Center</h1><p>Connections, employee access, governance and audit</p></div></div><div className="admin-preview-warning"><ShieldCheck size={22}/><div><b>Administrator role required for live changes.</b><p>The Admin section is available to browse without a second login, but workflow publishing, employee invitations, database operations and permission updates require an authorized company administrator.</p></div></div><div className="admin-public-grid">{[['Workflow connections','Draft, validate and publish controlled document handoffs'],['Employees & logins','Invite, manage and deactivate staff'],['Access rights','Assign module-specific actions to departments and roles'],['Department setup','Manage departments and cost centres'],['Data governance','Map database sections to owner modules'],['Audit trail','Inspect changes made by administrators']].map(([name,description])=><section className="admin-card" key={name}><h2>{name}</h2><p>{description}</p></section>)}</div></main>;
-  if(activePage==='Admin Control'||['Users','User Roles','Role Permissions'].includes(activePage)) return <AdminControl initialTab={activePage==='Users'?'users':activePage==='User Roles'||activePage==='Role Permissions'?'roles':'overview'} onWorkflowPublished={ctx.refreshActiveWorkflow} storageKeys={Object.keys(exportCloudSnapshot())} storageCounts={Object.fromEntries(Object.entries(exportCloudSnapshot()).map(([key,value])=>[key,Array.isArray(value)?value.length:(value&&typeof value==='object'?Object.keys(value).length:0)]))}/>;
+  if(activePage==='Admin Control'||['Users','User Roles','Role Permissions'].includes(activePage)) return <AdminControl initialTab={activePage==='Users'?'users':activePage==='User Roles'||activePage==='Role Permissions'?'roles':'overview'} onWorkflowPublished={ctx.refreshActiveWorkflow} configs={transactionConfigs} storageKeys={Object.keys(exportCloudSnapshot())} storageCounts={Object.fromEntries(Object.entries(exportCloudSnapshot()).map(([key,value])=>[key,Array.isArray(value)?value.length:(value&&typeof value==='object'?Object.keys(value).length:0)]))}/>;
   if(activePage==='Workflow Guide') return <ProcessHub configs={transactionConfigs} goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
   if(activePage==='Settings') return <WorkspaceSettings access={ctx.adminAccess}/>;
   if(activePage==='Change Password') return <LocalSecurityPage/>;

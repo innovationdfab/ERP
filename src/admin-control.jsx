@@ -9,6 +9,7 @@ import {traceDocument} from './admin-lineage.js';
 import {generateRegisteredFlows} from './admin-workflow-generator.js';
 import {imantraReportDefinitions} from './imantra-integration.js';
 import TestRecordGovernance from './test-record-governance.jsx';
+import ReservationGovernance from './reservation-governance.jsx';
 import {configureTestVisibility} from './test-record-isolation.js';
 import './admin-control.css';
 
@@ -46,7 +47,7 @@ function Status({type='success',children}) {return <p role={type==='error'?'aler
 function Select({children,...props}){return <select {...props}>{children}</select>}
 function Card({title,description,children,editor=false,onClose,busy=false,feedback=''}){return <section className={`admin-card ${editor?'admin-edit-card':''}`}><header className="admin-card-heading"><div><h2>{title}</h2>{description&&<p>{description}</p>}</div>{editor&&onClose&&<button type="button" className="admin-editor-back" disabled={busy} onClick={onClose}><ArrowLeft size={16} aria-hidden="true"/> Back to list</button>}</header>{editor&&feedback&&<Status type="error">{feedback}</Status>}{children}</section>}
 
-export default function AdminControl({initialTab='overview',onWorkflowPublished=()=>{},storageKeys=[],storageCounts={}}) {
+export default function AdminControl({initialTab='overview',onWorkflowPublished=()=>{},storageKeys=[],storageCounts={},configs={}}) {
  configureTestVisibility(true);
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false);
  const [error,setError]=useState(''),[message,setMessage]=useState('');
@@ -206,7 +207,7 @@ export default function AdminControl({initialTab='overview',onWorkflowPublished=
   {data.users.filter(p=>p.active&&(data.user_roles||[]).some(ur=>ur.user_id===p.user_id&&data.roles.some(r=>r.id===ur.role_id&&r.code==='ADMIN'))).length>1&&
    <div className="admin-warning"><ShieldCheck size={19}/><span><b>Admin access review:</b> Several employees have full Administrator access. Check their roles before more departments begin using the ERP.</span><button type="button" onClick={()=>navigateTab('users')}>Review employees</button></div>}
 
-  {tab==='audit'&&<TestRecordGovernance/>}
+  {tab==='audit'&&<><TestRecordGovernance/><ReservationGovernance configs={configs}/></>}
   {tab==='overview'&&<>
    <section className="admin-overview-intro" aria-label="Getting started">
     <div>

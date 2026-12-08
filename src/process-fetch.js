@@ -65,7 +65,7 @@ export function fetchAvailability(source,target,documents,currentNumber=''){
     pending=Math.max(0,Math.min(pending,scope.quantity-used));
    }
   }
-  return {line,quantity:Number(line.quantity),picked:Math.max(direct,Number(line.quantity)-pending),pending};
+  return {line,quantity:Number(line.quantity),picked:Math.max(direct,Number(line.quantity)-pending),reserved:Math.max(direct,Number(line.quantity)-pending),consumed:children.filter(d=>!['DRAFT','APPROVAL PENDING'].includes(d.status)).reduce((sum,d)=>sum+(d.lines||[]).filter(l=>l.sourceLineId===line.id||l.id===line.id).reduce((n,l)=>n+Number(l.quantity||0),0),0),pending};
  });
 }
 const aliasGroups=[

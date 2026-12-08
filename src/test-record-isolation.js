@@ -12,6 +12,19 @@ const DOCUMENT_KEYS=new Set([...Object.keys(schemas).map(name=>`dfab-erp-${name}
 let adminCanInclude=false;
 let includeTests=false;
 let flags={};
+const TEST_CREATION_SESSION_KEY='dfab-erp-test-creation-mode';
+// Read query flag at page entry, before SPA navigation removes the URL query.
+if(typeof window!=='undefined'){
+ const value=new URLSearchParams(window.location.search).get('test');
+ if(value==='1'||value==='0')window.sessionStorage.setItem(TEST_CREATION_SESSION_KEY,value);
+}
+export function testCreationMode(){return adminCanInclude&&typeof window!=='undefined'&&window.sessionStorage.getItem(TEST_CREATION_SESSION_KEY)==='1';}
+export function setTestCreationMode(enabled){
+ if(!adminCanInclude)throw new Error('Administrator access required to create QA records.');
+ window.sessionStorage.setItem(TEST_CREATION_SESSION_KEY,enabled?'1':'0');
+ if(typeof window!=='undefined')window.dispatchEvent(new Event('erp-test-visibility-change'));
+}
+
 const normalize=value=>String(value??'').trim();
 const metadata=()=>flags;
 export function testRecordId(storageKey,record){
@@ -36,7 +49,7 @@ export async function loadTestRecordFlags(accessToken){
 }
 export function configureTestVisibility(isAdmin){
   adminCanInclude=Boolean(isAdmin);
-  if(!adminCanInclude)includeTests=false;
+  if(!adminCanInclude){includeTests=false;if(typeof window!=='undefined')window.sessionStorage.removeItem(TEST_CREATION_SESSION_KEY);}
 }
 export function setIncludeTestRecords(visible){
   if(visible&&!adminCanInclude)throw new Error('Administrator access required.');
@@ -89,7 +102,8 @@ export function testRecordInventory(snapshot=exportCloudSnapshot()){
 export async function updateTestRecord(id,patch,actor='Admin'){
   if(!adminCanInclude)throw new Error('Administrator access required.');
   if(!id||!patch||!Object.keys(patch).every(key=>['is_test','archived'].includes(key)))throw new Error('Invalid test-record change.');
-  const old=metadata()[id]||{};
+  const original=testRecordInventory().find(item=>item.id===id);
+  const old={is_test:Boolean(original?.is_test),archived:Boolean(original?.archived),...(metadata()[id]||{})};
   if(patch.archived===true&&!Boolean(patch.is_test??old.is_test))throw new Error('Only flagged test records can be archived.');
   const updated={...old,...patch,at:new Date().toISOString(),actor};
   const split=id.indexOf('::');if(split<1)throw new Error('Invalid record identity.');

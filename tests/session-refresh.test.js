@@ -30,8 +30,13 @@ test('temporary network failure preserves the session and allows later renewal',
  f.action=async()=>({access_token:'new-token',refresh_token:'new-refresh',expires_in:3600});
  assert.equal(await f.manager.ensure(f.saved.access_token),'new-token');
 });
-test('invalid refresh token expires the session and notifies the login screen',async()=>{
+test('a 400 refresh failure retains a valid saved session for retry',async()=>{
  const f=fixture();f.action=async()=>{throw Object.assign(new Error('Invalid Refresh Token: not found'),{status:400});};
+ await assert.rejects(f.manager.ensure(f.saved.access_token),/Refresh Token/);
+ assert.ok(f.saved);assert.equal(f.expired,0);
+});
+test('an explicit 401 revoked refresh token expires the saved session',async()=>{
+ const f=fixture();f.action=async()=>{throw Object.assign(new Error('Invalid Refresh Token: not found'),{status:401});};
  await assert.rejects(f.manager.ensure(f.saved.access_token),/Refresh Token/);
  assert.equal(f.saved,null);assert.equal(f.expired,1);
 });
