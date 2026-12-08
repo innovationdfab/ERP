@@ -1,8 +1,9 @@
 import {recoverInvoiceHeader} from './document-reconciliation.js';
 import {validateStockChange} from './imantra-stock.js';
 import {readStored,isoDate,todayISO} from './erp-utils.js';
-import {exportCloudSnapshot,commitProcessChanges,nextProcessNumber} from './backend/cloud-store.js';
+import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';
 import {schemas,sideKey,rowKey,newLine,OWNERS,nextStages} from './process-schema.js';
+import {partyMasterOptions} from './party-master.js';
 import {applyFetch,fetchAvailability,validateFetchedDocument} from './process-fetch.js';
 import {documentAmounts,projectRow,canForward,paymentBalance,validateDocument,validateReleaseChain} from './process-rules.js';
 import {detailsFromRow} from './reference-forms.js';
@@ -49,12 +50,14 @@ function addDocument(changes,expected,snapshot,doc,configs){
 }
 export async function saveProcessDocument(input,configs,snapshot,action='save',extraDocs=[]){
  const doc=structuredClone(input);
+ if(!doc.number&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
  const validation=validateDocument(doc,{draft:doc.status==='DRAFT'});if(validation)throw new Error(validation);
  const chainIssue=validateReleaseChain(doc,allProcessDocuments(configs));if(chainIssue)throw new Error(chainIssue);
  const fetchIssue=validateFetchedDocument(doc,allProcessDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
  doc.header={...doc.header,'Next Task Assigned to':doc.assignment?.user||'','Target Date':doc.assignment?.due||''};
- if(!doc.number){const code=schemas[doc.module].code,prefix=['Sales Enquiries','Sales Quotations','Sales Orders'].includes(doc.module)?`${code}/${doc.series==='LOCAL'?'LOC':doc.series}`:doc.module==='Sales Invoice'&&doc.series==='EXPORT'?'EXP':code;doc.number=await nextProcessNumber(doc.module,prefix,financialYear(doc.date));}
+ const needsNumber=!doc.number;
+ if(needsNumber)doc.number='__ERP_PENDING_NUMBER__';
  doc.total=doc.legacy&&!doc.legacyReviewed?doc.total:documentAmounts(doc).gross;
  doc.updatedAt=new Date().toISOString();
  doc.history=[...(doc.history||[]),{action,status:doc.status,at:doc.updatedAt}];if(doc.legacyReviewed){delete doc.legacy;delete doc.legacyRow;}
@@ -78,6 +81,10 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
  for(const [key,value]of Object.entries(changes))if(key.startsWith('dfab-erp-')&&Array.isArray(value)){
   const issue=validateStockChange(key.slice(9),snapshot[key]||[],value,section=>changes[section]??snapshot[section]??[]);if(issue)throw new Error(issue);
  }
+ if(needsNumber){
+  const number=await commitNumberedProcess(changes,expected,doc.module,schemas[doc.module].code,financialYear(doc.date),action);
+  doc.number=number;return doc;
+ }
  await commitProcessChanges(changes,expected,action);return doc;
 }
 export async function forwardProcessDocument(doc,target,configs){
@@ -89,15 +96,14 @@ export async function forwardProcessDocument(doc,target,configs){
  if(!Object.keys(selected).length)throw new Error('All source items have already been assigned to this stage.');
  const targetDoc=applyFetch(freshDocument(target,doc.flow),doc,selected,documents);
  if(schemas[target]?.party&&!targetDoc.party){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
- const number=await nextProcessNumber(target,schemas[target]?.code||'DOC',financialYear(todayISO()));
- targetDoc.number=number;
+ targetDoc.number='__ERP_PENDING_NUMBER__';
  const snapshot=snapshotForEdit(),changes={},expected={};
  for(const key of [sideKey(doc.module),rowKey(doc.module)])setChange(changes,expected,snapshot,key,snapshot[key]??null);
  addDocument(changes,expected,snapshot,targetDoc,configs);
  const linksKey='dfab-workflow-links-v1',links=snapshot[linksKey]||[];
  if(links.some(l=>l.from===doc.module&&l.reference===doc.number&&l.to===target))throw new Error('A linked document already exists. Refresh the register.');
- setChange(changes,expected,snapshot,linksKey,[...links,{from:doc.module,reference:doc.number,to:target,created:number,at:new Date().toISOString()}]);
- await commitProcessChanges(changes,expected,'handoff');pendingOpen={module:target,number,edit:true};return targetDoc;
+ setChange(changes,expected,snapshot,linksKey,[...links,{from:doc.module,reference:doc.number,to:target,created:targetDoc.number,at:new Date().toISOString()}]);
+ const number=await commitNumberedProcess(changes,expected,target,schemas[target]?.code||'DOC',financialYear(todayISO()),'handoff');targetDoc.number=number;pendingOpen={module:target,number,edit:true};return targetDoc;
 }
 export function allProcessDocuments(configs){return Object.keys(schemas).flatMap(name=>processDocuments(name,configs));}
 export function paymentsFor(invoice,module){

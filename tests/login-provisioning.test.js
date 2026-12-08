@@ -18,14 +18,14 @@ test('employees must choose a strong matching personal password',()=>{
  assert.match(initialPasswordIssue('ProperNew2026Password','different'),/match/);
  assert.equal(initialPasswordIssue('ProperNew2026Password','ProperNew2026Password'),'');
 });
-test('Admin has explicit create, individual reset and confirmation-protected bulk initialization',()=>{
+test('Admin has protected create and individual reset; retired bulk UI is not exposed',()=>{
  const ui=read('src/admin-control.jsx');
  const api=read('src/admin-api.js');
  for(const method of ['resetEmployeeLogin','resetEmployeeLogins'])assert.match(api,new RegExp(`export const ${method}=`));
- assert.match(ui,/askConfirmation\(`Set the configured temporary password/);
- assert.match(ui,/askConfirmation\(`Replace the passwords for/);
- assert.match(ui,/isAdminEmployee\(p\)/);
- assert.match(ui,/Initialize team logins/);
+ assert.match(ui,/askConfirmation\(`Replace the login password for/);
+ assert.doesNotMatch(ui,/Initialize team logins|resetDepartmentLogins/);
+ assert.match(ui,/const isAdminEmployee=p=>/);
+ assert.match(ui,/Create login/);
 });
 test('service role and initial password are not exposed by any Vite client module',()=>{
  const server=read('supabase/functions/erp-admin-invite/index.ts');

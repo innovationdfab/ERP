@@ -16,8 +16,10 @@ function enqueue(message, type) {
 }
 export function showNotice(message) { return enqueue(message, 'notice'); }
 export function askConfirmation(message) { return enqueue(message, 'confirm'); }
+export function askTypedConfirmation(message,requiredText) { return new Promise(resolve=>{pending.push({id:++nextId,message:String(message||''),type:'typed',requiredText:String(requiredText||''),resolve});notify();}); }
 export function InAppDialogHost() {
   const [active, setActive] = useState(null);
+  const [typedValue,setTypedValue]=useState('');
   const buttonRef = useRef(null);
   useEffect(() => {
     const update = () => setActive(pending[0] || null);
@@ -25,7 +27,7 @@ export function InAppDialogHost() {
     update();
     return () => listeners.delete(update);
   }, []);
-  useEffect(() => { if (active) buttonRef.current?.focus(); }, [active]);
+  useEffect(() => { setTypedValue('');if (active) buttonRef.current?.focus(); }, [active]);
   const settle = answer => {
     if (!active) return;
     if (pending[0]?.id === active.id) pending.shift();
@@ -37,7 +39,7 @@ export function InAppDialogHost() {
     const keydown = e => {
       if (e.key === 'Escape') { e.preventDefault(); settle(false); }
       if (e.key === 'Tab') {
-        const buttons = document.querySelectorAll('.erp-app-dialog button');
+        const buttons = document.querySelectorAll('.erp-app-dialog input:not([disabled]), .erp-app-dialog button:not([disabled])');
         if (!buttons.length) return;
         const first = buttons[0], last = buttons[buttons.length - 1];
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -51,12 +53,13 @@ export function InAppDialogHost() {
   if (!active) return null;
   return createPortal(<div className="erp-dialog-scrim" role="presentation">
     <section className="erp-app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="erp-dialog-title" aria-describedby="erp-dialog-content">
-      <div className="erp-dialog-glyph" aria-hidden="true">{active.type === 'confirm' ? '?' : 'i'}</div>
-      <h2 id="erp-dialog-title">{active.type === 'confirm' ? 'Please confirm' : 'ERP notification'}</h2>
+      <div className="erp-dialog-glyph" aria-hidden="true">{active.type === 'confirm'||active.type==='typed' ? '?' : 'i'}</div>
+      <h2 id="erp-dialog-title">{active.type === 'confirm'||active.type==='typed' ? 'Please confirm' : 'ERP notification'}</h2>
       <p id="erp-dialog-content">{active.message}</p>
+      {active.type==='typed'&&<label className="erp-dialog-typed">Type <strong>{active.requiredText}</strong> to confirm<input autoComplete="off" value={typedValue} onChange={e=>setTypedValue(e.target.value)} aria-label="Typed confirmation" /></label>}
       <div className="erp-dialog-actions">
-        {active.type === 'confirm' && <button ref={buttonRef} type="button" className="erp-dialog-cancel" onClick={() => settle(false)}>Cancel</button>}
-        <button ref={active.type === 'notice' ? buttonRef : undefined} type="button" className="erp-dialog-accept" onClick={() => settle(true)}>{active.type === 'confirm' ? 'Confirm' : 'OK'}</button>
+        {(active.type === 'confirm'||active.type==='typed') && <button ref={buttonRef} type="button" className="erp-dialog-cancel" onClick={() => settle(false)}>Cancel</button>}
+        <button ref={active.type === 'notice' ? buttonRef : undefined} type="button" className="erp-dialog-accept" disabled={active.type==='typed'&&typedValue!==active.requiredText} onClick={() => settle(true)}>{active.type === 'confirm'||active.type==='typed' ? 'Confirm' : 'OK'}</button>
       </div>
     </section>
   </div>, document.body);

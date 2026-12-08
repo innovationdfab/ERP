@@ -47,7 +47,7 @@ function Card({title,description,children,editor=false,onClose,busy=false,feedba
 export default function AdminControl({initialTab='overview',onWorkflowPublished=()=>{},storageKeys=[],storageCounts={}}) {
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false);
  const [error,setError]=useState(''),[message,setMessage]=useState('');
- const [tab,setTab]=useState(initialTab);
+ const [tab,setTab]=useState(()=>({'/admin/logins':'users','/admin/departments':'departments','/admin/roles':'roles','/admin/document-flows':'workflows','/admin/oversight':'audit'})[window.location.pathname]||initialTab);
  const [dashboardTab,dashboardLabel]=ADMIN_DASHBOARD;
  const [expandedGroups,setExpandedGroups]=useState(()=>({team:true,documents:groupForTab(initialTab)==='documents',oversight:groupForTab(initialTab)==='oversight'}));
  const [filter,setFilter]=useState('');
@@ -65,7 +65,7 @@ export default function AdminControl({initialTab='overview',onWorkflowPublished=
  const [inspectedPage,setInspectedPage]=useState('');
  const editorOpen=Boolean(department||role||user||inviting);
  const navigateTab=(next)=>{
-  setTab(next);setExpandedGroups(groups=>({...groups,[groupForTab(next)]:true}));
+  setTab(next);if(typeof window!=='undefined')window.history.replaceState({adminTab:next},'',({'users':'/admin/logins','departments':'/admin/departments','roles':'/admin/roles','workflows':'/admin/document-flows','audit':'/admin/oversight'})[next]||'/admin');setExpandedGroups(groups=>({...groups,[groupForTab(next)]:true}));
   setDepartment(null);setRole(null);setUser(null);setInviting(false);
   setEmployeePassword({...blankPasswordFields});setShowEmployeePassword(false);
   setError('');setMessage('');setFilter('');setRoleGroup('All');setShowAllConnections(false);

@@ -23,7 +23,7 @@ import './sap-enterprise.css';
 import './premium-forms.css';
 import { PremiumUploadField, PremiumImportPage, FormSectionHeading, FormDialogBackdrop } from './premium-forms.jsx';
 import { todayISO, isoDate, displayDate, readStored, writeStored, fieldType, validateFields, parseCsv, csvCell, validateBackup, readAttachment } from './erp-utils.js';
-import { signInWithPassword, refreshSession, signOut, getAuthUser, invokeFunction, renewCurrentSession, changeAuthPassword, setInvitedAuthPassword, requestPasswordVerification } from './backend/supabase-rest.js';
+import { signInWithPassword, refreshSession, signOut, getAuthUser, invokeFunction, renewCurrentSession, changeAuthPassword, setInvitedAuthPassword, requestPasswordVerification, rpc } from './backend/supabase-rest.js';
 import { requiresInitialPasswordChange, initialPasswordIssue } from './login-policy.js';
 import { loginFailureMessage } from './login-failure.js';
 import './login-initial.css';
@@ -44,6 +44,7 @@ import { calculateInvoice } from './invoice-calculations.js';
 import { InvoiceProducts, InvoiceCharges, InvoiceExpenses } from './invoice-line-editor.jsx';
 import { imantraTransactions, imantraForwardStatuses, imantraReportDefinitions, imantraReportRows, validateImantraDocument, imantraReferenceSource, imantraForwardPrefill } from './imantra-integration.js';
 import {ProcessWorkspace,ProcessHub,ProcessPayments} from './process-workspace.jsx';
+import {ProcessPrintPage} from './process-print.jsx';
 import {schemas as processSchemas} from './process-schema.js';
 import {processDocuments,requestProcessOpen} from './process-store.js';
 import {documentAmounts} from './process-rules.js';
@@ -166,6 +167,24 @@ function DatabaseSuggestInput({label,value,onChange,type='text',placeholder='',m
   const listId=React.useId();
   const resolve=e=>{onChange(e);if(onResolved){const product=productFromDatabase(e.target.value);onResolved(e.target.value,product)}};
   return <><input className={className} aria-label={ariaLabel||label} disabled={disabled} required={required} list={suggestions.length?listId:undefined} type={type} value={value??''} placeholder={placeholder} min={min} max={max} step={step} onInput={type==='date'?resolve:undefined} onChange={resolve}/>{suggestions.length>0&&<datalist id={listId}>{suggestions.map(option=><option key={option} value={option}/>)}</datalist>}</>;
+}
+
+function searchCloudRecords(query){
+ const term=String(query||'').trim().toLocaleLowerCase();if(term.length<2)return [];
+ const snapshot=exportCloudSnapshot(),result=[],seen=new Set();
+ const add=(type,page,reference,title,details)=>{if(!page||!reference)return;const key=`${type}|${page}|${reference}`;if(seen.has(key))return;seen.add(key);result.push({type,page,reference:String(reference),title:String(title||reference),details:String(details||'')});};
+ const masters={'dfab-erp-customers-v2':['Parties','Customers'],'dfab-erp-vendors-v2':['Parties','Vendors'],'dfab-erp-prospects-v2':['Parties','Prospects'],'dfab-erp-products-v3':['Products','Products']};
+ for(const [key,[type,page]] of Object.entries(masters))for(const row of snapshot[key]||[]){if(!Array.isArray(row))continue;const content=row.map(x=>String(x??'')).join(' ');if(content.toLocaleLowerCase().includes(term))add(type,page,row[0],`${row[0]} · ${row[1]||''}`,content);}
+ for(const [key,data]of Object.entries(snapshot)){
+  if(!key.startsWith('dfab-process-')||!data||Array.isArray(data)||typeof data!=='object')continue;
+  const page=key.slice('dfab-process-'.length);
+  for(const doc of Object.values(data)){
+   if(!doc?.number)continue;
+   const content=[doc.number,doc.party,...(doc.lines||[]).flatMap(l=>[l.code,l.description,l.drawing]),...Object.values(doc.header||{})].join(' ');
+   if(content.toLocaleLowerCase().includes(term))add('Documents',page,doc.number,`${doc.number} · ${doc.party||page}`,content);
+  }
+ }
+ return result.slice(0,100);
 }
 
 function collectDatabaseNotifications(){
@@ -356,6 +375,7 @@ const seeds = {};
 const salesInvoiceRows = [];
 
 function App(){
+
   const [authenticated,setAuthenticated]=useState(false);
   const [adminPreviewOpen,setAdminPreviewOpen]=useState(false);
   const allowAdminPreview=canUseLocalAdminPreview(import.meta.env.DEV,window.location.hostname);
@@ -410,15 +430,18 @@ function App(){
   const [filter,setFilter]=useState('');
   const [selected,setSelected]=useState('');
   const [sidebarOpen,setSidebarOpen]=useState(()=>window.innerWidth>820);
-  const [activePage,setActivePage]=useState('Home');
+  const [activePage,setActivePage]=useState(()=>{const path=decodeURIComponent(window.location.pathname);const admin={'/admin/logins':'Admin Control','/admin/departments':'Admin Control','/admin/roles':'Admin Control','/admin/document-flows':'Admin Control','/admin/oversight':'Admin Control'};return admin[path]||((path.startsWith('/module/')&&path.slice(8))||'Home')});
   const [navigationReference,setNavigationReference]=useState('');
   useEffect(()=>{const media=window.matchMedia('(max-width:820px)');const changed=e=>setSidebarOpen(!e.matches);media.addEventListener('change',changed);return()=>media.removeEventListener('change',changed)},[]);
   const [profileOpen,setProfileOpen]=useState(false);
   const [commandOpen,setCommandOpen]=useState(false);
   const [commandQuery,setCommandQuery]=useState('');
+  const [serverSearchRecords,setServerSearchRecords]=useState([]);
+  useEffect(()=>{let disposed=false;const q=commandQuery.trim();if(!commandOpen||q.length<2){setServerSearchRecords([]);return;}const timer=setTimeout(async()=>{try{const auth=JSON.parse(localStorage.getItem('dfab-erp-supabase-session')||'{}');if(!auth.access_token)return;const rows=await rpc('erp_search_records',{p_query:q,p_limit:60},{accessToken:auth.access_token});if(!disposed)setServerSearchRecords((rows||[]).map(r=>({type:r.record_type,page:r.page,reference:r.reference,title:r.title})));}catch{if(!disposed)setServerSearchRecords([]);}},220);return()=>{disposed=true;clearTimeout(timer)};},[commandOpen,commandQuery,cloudRevision]);
   const [notifyOpen,setNotifyOpen]=useState(false);
   const [cloudRevision,setCloudRevision]=useState(0);
   const [toast,setToast]=useState('');
+  useEffect(()=>{const handler=event=>setToast(event.detail?.message||'');window.addEventListener('erp-csv-feedback',handler);return()=>window.removeEventListener('erp-csv-feedback',handler);},[]);
   const [booting,setBooting]=useState(true);
 
   useEffect(()=>{const h=()=>setCloudRevision(v=>v+1);window.addEventListener('erp-cloud-change',h);return()=>window.removeEventListener('erp-cloud-change',h)},[]);
@@ -505,9 +528,10 @@ function App(){
     const keyboard=e=>{if(!active)return;if(e.key==='Escape'){active.querySelector('.modal-head button,.group-modal-head button')?.click()}if(e.key==='Tab'){const items=[...active.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]')].filter(el=>el.getClientRects().length);const first=items[0],last=items.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}}};document.addEventListener('keydown',keyboard);return()=>{observer.disconnect();document.removeEventListener('keydown',keyboard)};
   },[]);
 
-  const [openMenus,setOpenMenus]=useState({});
+  const [openMenus,setOpenMenus]=useState(()=>{try{return JSON.parse(sessionStorage.getItem('dfab-erp-open-menus')||'{}')}catch{return {}}});
+  useEffect(()=>{sessionStorage.setItem('dfab-erp-open-menus',JSON.stringify(openMenus));},[openMenus]);
 
-  useEffect(()=>{},[]);
+  useEffect(()=>{const navigate=()=>{const path=decodeURIComponent(window.location.pathname);const admin={'/admin':'Admin Control','/admin/logins':'Admin Control','/admin/departments':'Admin Control','/admin/roles':'Admin Control','/admin/document-flows':'Admin Control','/admin/oversight':'Admin Control'};setActivePage(admin[path]||(path.startsWith('/module/')?path.slice(8):'Home'));};window.addEventListener('popstate',navigate);return()=>window.removeEventListener('popstate',navigate);},[]);
   useEffect(()=>{const h=e=>{if(profileRef.current&&!profileRef.current.contains(e.target))setProfileOpen(false)};document.addEventListener('mousedown',h);return()=>document.removeEventListener('mousedown',h)},[]);
   useEffect(()=>{const t=setTimeout(()=>setBooting(false),520);return()=>clearTimeout(t)},[]);
   useEffect(()=>{const k=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setCommandOpen(v=>!v)}if(e.key==='Escape'){setCommandOpen(false);setNotifyOpen(false);setProfileOpen(false)}};window.addEventListener('keydown',k);return()=>window.removeEventListener('keydown',k)},[]);
@@ -519,7 +543,7 @@ function App(){
   });
   const canVisitPage=page=>resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
   const canShowNode=raw=>{const n=normalizeNode(raw);return Array.isArray(n.children)?n.children.some(canShowNode):canVisitPage(n.page||n.label);};
-  const goToPage=(page,menuPath=null,reference='')=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setActivePage(p);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setToast(`${p} opened`)}};
+  const goToPage=(page,menuPath=null,reference='')=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setActivePage(p);if(!window.location.pathname.startsWith('/print/'))window.history.pushState({page:p},'',p==='Admin Control'?'/admin':`/module/${encodeURIComponent(p)}`);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setToast(`${p} opened`)}};
   const login=async e=>{
     e.preventDefault();
     if(!loginValues.userId.trim()||!loginValues.password){setLoginError('Enter your employee email and password to continue.');return;}
@@ -536,8 +560,6 @@ function App(){
       const storedSession={access_token:token,refresh_token:auth.refresh_token||'',expires_at:auth.expires_at||null,user:email};
       localStorage.setItem('dfab-erp-user-email',email);
       localStorage.setItem('dfab-erp-supabase-session',JSON.stringify(storedSession));
-      setLoginValues({userId:email,password:''});
-      setShowLoginPassword(false);
       if(requiresInitialPasswordChange(identity)){
         setCloudAccessToken('');setAdminToken('');setAdminAccess(null);
         setPasswordSetup({email,accessToken:token});
@@ -556,6 +578,7 @@ function App(){
       if(!verifiedData.complete)throw new Error('Administrator data restore verification failed.');
       setActivePage('Home');setOpenMenus({});setSidebarOpen(window.innerWidth>820);
       setAuthenticated(true);setBooting(true);
+      setLoginValues({userId:email,password:''});setShowLoginPassword(false);
       if(restored.restored)setToast(`Supabase synced: ${verifiedData.products} products · ${verifiedData.customers} customers · ${verifiedData.vendors} vendors · ${verifiedData.invoices} invoices`);
     }catch(error){
       setCloudAccessToken('');setAdminToken('');setAdminAccess(null);
@@ -600,13 +623,16 @@ function App(){
   const menuCommands=(nodes,parent='')=>nodes.flatMap(raw=>{const n=normalizeNode(raw);return n.children?menuCommands(n.children,n.label):[[resolvePage(n.page||n.label),parent,n.icon||FileText]]});commands.push(...menuCommands(menuTree),['Workflow Guide','ERP process and readiness',HelpCircle],['Settings','Workspace preferences',Settings],['Change Password','Sign-in security',ShieldCheck]);
   commands.push(['Admin Control','Department-wide workflow and access management',ShieldCheck]);
   const visibleCommands=commands.filter((c,i,all)=>all.findIndex(x=>x[0]===c[0])===i).filter(c=>canVisitPage(c[0])&&(c[0]+' '+c[1]).toLowerCase().includes(commandQuery.toLowerCase()));
-  const notifications=useMemo(()=>collectDatabaseNotifications(),[cloudRevision,activePage,notifyOpen]);
+  const foundRecords=useMemo(()=>{const key=r=>`${r.type}|${r.page}|${r.reference}`,hits=[...searchCloudRecords(commandQuery),...serverSearchRecords],seen=new Set();return hits.filter(r=>{if(!canVisitPage(r.page)||seen.has(key(r)))return false;seen.add(key(r));return true;}).slice(0,45)},[commandQuery,cloudRevision,adminAccess,serverSearchRecords]);
+  const openFoundRecord=record=>{if(record.type==='Documents')requestProcessOpen(record.page,record.reference);goToPage(record.page,null,record.reference);};
+  const notifications=useMemo(()=>pendingDocuments(adminAccess).filter(item=>!item.unresolved).map(item=>({module:item.page,reference:item.reference,status:item.status,page:item.page})),[cloudRevision,activePage,notifyOpen,adminAccess]);
 
   if(sessionChecking)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>Restoring secure session</span></div><div className="boot-bar"><i/></div></div>;
   if(!authenticated && passwordSetup)return <main className="erp-first-login-shell"><section className="erp-first-login-card" aria-labelledby="erp-first-login-title"><div className="erp-first-login-logo"><img src={logo} alt="DFAB"/></div><span className="erp-first-login-kicker">DFAB OneERP · Employee account setup</span><h1 id="erp-first-login-title">Create your personal password</h1><p>{passwordSetup.invitation?'Your administrator invited you to DFAB OneERP. Choose a personal password to activate your login.':'Your account was provisioned by your ERP administrator. Replace the temporary password before accessing company information.'}</p><p className="erp-first-login-email">{passwordSetup.email}</p><form onSubmit={finishInitialPasswordSetup}><label>New password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.password} onChange={e=>setPasswordDraft(v=>({...v,password:e.target.value}))} placeholder="At least 12 characters"/></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.confirm} onChange={e=>setPasswordDraft(v=>({...v,confirm:e.target.value}))} placeholder="Repeat your new password"/></label><small>Use 12 or more characters with letters and numbers. Use a unique password you have not used elsewhere.</small>{passwordSetupError&&<p className="erp-first-login-error" role="alert">{passwordSetupError}</p>}<button type="submit" disabled={passwordSetupLoading}>{passwordSetupLoading?'Saving securely…':'Save password'}</button><button type="button" className="erp-first-login-secondary" disabled={passwordSetupLoading} onClick={cancelInitialPasswordSetup}>Return to login</button></form></section></main>;
   if(!authenticated && adminPreviewOpen)return <AdminPreview publicMode={!allowAdminPreview} onClose={()=>setAdminPreviewOpen(false)}/>;
   if(!authenticated)return <main className={`dfab-login-stage ${lampOn?'lamp-on':'lamp-off'}`}><LoginWelding active={lampOn} onToggle={()=>{setLampOn(value=>!value);setShowLoginPassword(false);}}/><section className="dfab-login-side"><div className={`dfab-login-spotlight ${lampOn?'visible':''}`}><div className="spotlight-rim"/><div className={`weld-spark-burst ${lampOn?'active':''}`} aria-hidden="true"><span className="spark-core"/><span className="spark-ring"/><i/><i/><i/><i/><i/><i/></div><div className={`dfab-login-card-shell ${lampOn?'revealed':'prelit'}`}><form className={`dfab-login-card ${lampOn?'card-live':'card-muted'}`} onSubmit={login}><div className="dfab-login-head"><span>DFAB OneERP</span><h1>Welcome back</h1><p>Sign in to continue into the production workspace.</p></div><div className="login-status-row"><span><BadgeCheck size={14}/> Persistent secure session</span><span><MonitorCog size={14}/> Premium production workspace</span></div><label>Email<input type="email" autoFocus={lampOn} autoComplete="username" value={loginValues.userId} onChange={e=>setLoginValues(v=>({...v,userId:e.target.value}))} placeholder="name@company.com" readOnly={!lampOn} disabled={!lampOn}/></label><div className="login-password-field"><label htmlFor="employee-login-password">Password</label><div className="login-password-control"><input id="employee-login-password" autoComplete="current-password" type={showLoginPassword?'text':'password'} value={loginValues.password} onChange={e=>setLoginValues(v=>({...v,password:e.target.value}))} placeholder="Password" readOnly={!lampOn} disabled={!lampOn}/><button type="button" className="login-password-toggle" aria-label={showLoginPassword?'Hide password':'Show password'} aria-controls="employee-login-password" aria-pressed={showLoginPassword} disabled={!lampOn} onClick={()=>setShowLoginPassword(value=>!value)}>{showLoginPassword?<EyeOff size={19} aria-hidden="true"/>:<Eye size={19} aria-hidden="true"/>}</button></div></div>{loginError&&lampOn&&<div className="imantra-login-error" role="alert">{loginError}</div>}{loginMessage&&lampOn&&<div className="erp-login-success" role="status">{loginMessage}</div>}<button className="dfab-login-submit" type="submit" disabled={authLoading||!lampOn}>{authLoading?'Signing in…':lampOn?'Login to ERP':'Weld to unlock'}</button></form><div className={`login-locked-note ${lampOn?'hidden':''}`}><Zap size={16}/><span>Activate the welding torch to illuminate and unlock the login panel.</span></div></div></div></section></main>;
   if(booting)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>Preparing enterprise workspace</span></div><div className="boot-bar"><i/></div></div>;
+  if(window.location.pathname.startsWith('/print/'))return <ProcessPrintPage configs={coreConfigs} canView={canVisitPage}/>;
   return <div className="app-shell premium-motion-root">
     <header className="topbar premium-topbar">
       <div className="brand-zone premium-brand-zone">
@@ -627,7 +653,7 @@ function App(){
       <div className="page-transition-shell" key={activePage}>{canVisitPage(activePage)?renderPage(activePage,{goToPage,filter,setFilter,filteredGroups,selected,setSelected,adminAccess,workflowOverrides,refreshActiveWorkflow,navigationReference}):<main className="content page-shell"><h1>Access restricted</h1><p>Your assigned ERP role cannot open this module. Contact an administrator to request access.</p><button className="action-pill blue" onClick={()=>goToPage('Home')}>Go to Home</button></main>}</div>
     </div>
     {notifyOpen&&<aside className="notification-drawer"><div className="drawer-head"><div><span>CONTROL CENTER</span><h3>Notifications</h3></div><button onClick={()=>setNotifyOpen(false)}><X size={18}/></button></div><div className="notify-list">{notifications.length?notifications.map((notice,index)=><button className="notify-item" key={`${notice.module}-${notice.reference}-${index}`} onClick={()=>goToPage(resolvePage(notice.page))}><span className="notify-dot"/><span><b>{notice.module}</b><small>{notice.reference}</small></span><em>{notice.status}</em></button>):<p className="empty-cell">No pending notifications</p>}</div><button className="drawer-footer" onClick={()=>goToPage('Pending Approvals')}>Open control tower <ArrowUpRight size={15}/></button></aside>}
-    {commandOpen&&<div className="command-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setCommandOpen(false)}}><section className="command-palette"><div className="command-input-row"><Search size={19}/><input autoFocus value={commandQuery} onChange={e=>setCommandQuery(e.target.value)} placeholder="Search pages, transactions and masters..."/><kbd>ESC</kbd></div><div className="command-meta"><span><Sparkles size={13}/> Quick navigation</span><span>{visibleCommands.length} results</span></div><div className="command-results">{!visibleCommands.length&&<p className="empty-cell">No matching pages. Try a module or document name.</p>}{visibleCommands.map(([name,desc,Icon])=><button key={name} onClick={()=>goToPage(name)}><span className="command-icon"><Icon size={17}/></span><span className="command-text"><b>{name}</b><small>{desc}</small></span><ArrowUpRight size={15}/></button>)}</div><div className="command-help"><span><Keyboard size={14}/> Ctrl/⌘ + K to open</span><span>Enterprise command palette</span></div></section></div>}
+    {commandOpen&&<div className="command-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setCommandOpen(false)}}><section className="command-palette"><div className="command-input-row"><Search size={19}/><input autoFocus value={commandQuery} onChange={e=>setCommandQuery(e.target.value)} placeholder="Search pages, transactions and masters..."/><kbd>ESC</kbd></div><div className="command-meta"><span><Sparkles size={13}/> Quick navigation</span><span>{visibleCommands.length+foundRecords.length} results</span></div><div className="command-results">{!visibleCommands.length&&!foundRecords.length&&<p className="empty-cell">No matching documents, parties, products or modules.</p>}{foundRecords.length>0&&<div className="command-meta">DOCUMENTS · PARTIES · PRODUCTS</div>}{foundRecords.map(record=><button key={`${record.type}-${record.page}-${record.reference}`} onClick={()=>openFoundRecord(record)}><span className="command-icon"><Search size={17}/></span><span className="command-text"><b>{record.title}</b><small>{record.type} · {record.page}</small></span><ArrowUpRight size={15}/></button>)}{visibleCommands.map(([name,desc,Icon])=><button key={name} onClick={()=>goToPage(name)}><span className="command-icon"><Icon size={17}/></span><span className="command-text"><b>{name}</b><small>{desc}</small></span><ArrowUpRight size={15}/></button>)}</div><div className="command-help"><span><Keyboard size={14}/> Ctrl/⌘ + K to open</span><span>Enterprise command palette</span></div></section></div>}
     <OperationFeedback/>{toast&&<div className="erp-toast" role="status"><Check size={15}/>{toast}</div>}
     <InAppDialogHost/>
   </div>;
@@ -746,17 +772,13 @@ function buildHomeSuggestions(goToPage){
 }
 
 function enterpriseDashboardData(access){
-  const approvals=pendingDocuments(access);
-  const salesOrders=readStored('dfab-erp-Sales Orders',[]);
-  const purchaseOrders=readStored('dfab-erp-Purchase Orders',[]);
-  const workOrders=readStored('dfab-erp-Work Order',[]);
-  const qc=[...readStored('dfab-erp-Inward QC',[]),...readStored('dfab-erp-Outward QC',[])];
-  const pendingApprovals=approvals.length;
-  const activeSales=salesOrders.filter(r=>!/closed|completed|cancel/i.test(String(rowStatus(r)||''))).length;
-  const openPO=purchaseOrders.filter(r=>!/closed|completed|cancel/i.test(String(rowStatus(r)||''))).length;
-  const activeWO=workOrders.filter(r=>!/closed|completed|cancel/i.test(String(rowStatus(r)||''))).length;
-  const qcPending=qc.filter(r=>/pending|await/i.test(String(rowStatus(r)||''))).length;
-  return {pendingApprovals,activeSales,openPO,activeWO,qcPending};
+  // The same source projection as the corresponding process register is used.
+  const count=module=>canAdminAccess(access,module,'view')?processDocuments(module,coreConfigs).length:0;
+  return {
+    pendingApprovals:pendingDocuments(access).filter(row=>!row.unresolved).length,
+    activeSales:count('Sales Orders'),openPO:count('Purchase Orders'),
+    activeWO:count('Work Order'),qcPending:count('Inward QC')
+  };
 }
 
 function HomePage({goToPage,access}){
@@ -780,11 +802,11 @@ function HomePage({goToPage,access}){
 
     <section className="sap-exec-strip" aria-label="Executive process status">{(()=>{const d=enterpriseDashboardData(access);return [
       ['My Inbox',d.pendingApprovals,'Pending approvals','Pending Approvals',BadgeCheck,'critical'],
-      ['Sales Orders',d.activeSales,'Open commercial demand','Sales Orders',ShoppingCart,'info'],
-      ['Purchase Orders',d.openPO,'Open procurement','Purchase Orders',CreditCard,'warning'],
-      ['Work Orders',d.activeWO,'Production in execution','Work Order',Factory,'success'],
-      ['QC Queue',d.qcPending,'Inspections waiting','Inward QC',CheckCircle2,'neutral']
-    ].map(([label,value,caption,page,Icon,tone])=><button key={label} className={`sap-exec-tile ${tone}`} onClick={()=>goToPage(page)}><span className="sap-exec-icon"><Icon size={18}/></span><span><small>{label}</small><b>{Number(value||0).toLocaleString('en-IN')}</b><em>{caption}</em></span><ChevronRight size={15}/></button>)})()}</section>
+      ['Sales Orders',d.activeSales,'All sales orders','Sales Orders',ShoppingCart,'info'],
+      ['Purchase Orders',d.openPO,'All purchase orders','Purchase Orders',CreditCard,'warning'],
+      ['Work Orders',d.activeWO,'All work orders','Work Order',Factory,'success'],
+      ['Inward QC',d.qcPending,'All inward QC records','Inward QC',CheckCircle2,'neutral']
+    ].map(([label,value,caption,page,Icon,tone])=><button key={label} className={`sap-exec-tile ${tone}`} title={`${label}: ${caption}`} onClick={()=>goToPage(page)}><span className="sap-exec-icon"><Icon size={18}/></span><span><small>{label}</small><b>{Number(value||0).toLocaleString('en-IN')}</b><em>{caption}</em></span><ChevronRight size={15}/></button>)})()}</section>
 
     <section className="home-metrics" aria-label="ERP master summary">{stats.map(([label,key,fallback,page,Icon])=>{const count=readStored(key,fallback).length;return <button className="home-metric" key={label} onClick={()=>goToPage(page)}><span className="metric-icon"><Icon size={21}/></span><span className="home-metric-copy"><small>{label}</small><b>{count.toLocaleString('en-IN')}</b><em>View records <ArrowUpRight size={13}/></em></span></button>})}</section>
 
@@ -913,7 +935,16 @@ function GroupsPage(){
 
 function StatCards({items,onSelect}){const selectCard=(index,label)=>{if(!onSelect)return;onSelect(index,label);requestAnimationFrame(()=>requestAnimationFrame(()=>{const content=document.querySelector('.page-transition-shell>.content');const sheet=content?.querySelector('[data-status-sheet="true"]');if(content&&sheet)content.scrollTo({top:Math.max(0,sheet.offsetTop-8),behavior:'smooth'})}))};return <div className="stat-cards">{items.map(({label,value,icon:Icon,tone,clickable=true},index)=>{const canSelect=!!onSelect&&clickable!==false;return <div className={`stat-card ${tone} ${canSelect?'stat-clickable':''}`} key={label} role={canSelect?'button':undefined} tabIndex={canSelect?0:undefined} onClick={()=>canSelect&&selectCard(index,label)} onKeyDown={e=>{if(canSelect&&(e.key==='Enter'||e.key===' ')){e.preventDefault();selectCard(index,label)}}}><Icon size={30}/><div className="stat-label">{label}</div><div className="stat-value">{value}</div></div>})}</div>}
 
-function downloadCsv(filename,columns,rows){const esc=csvCell;const csv=[columns.map(esc).join(','),...rows.map(r=>r.map(esc).join(','))].join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=filename;a.click();URL.revokeObjectURL(a.href)}
+function downloadCsv(filename,columns,rows){
+ try{
+  const esc=csvCell,csv=[columns.map(esc).join(','),...rows.map(r=>r.map(esc).join(','))].join('\r\n');
+  const safeName=`dfab-${String(filename||'export').replace(/\.csv$/i,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')}-${new Date().toISOString().slice(0,10)}.csv`;
+  const url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');
+  a.href=url;a.download=safeName;a.style.display='none';document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  window.dispatchEvent(new CustomEvent('erp-csv-feedback',{detail:{message:`Exported ${rows.length} row(s) to ${safeName}.`,ok:true}}));
+ }catch(error){window.dispatchEvent(new CustomEvent('erp-csv-feedback',{detail:{message:`CSV export failed: ${error.message}`,ok:false}}));}
+}
 
 function ProductsPage(){
   const initial=[];
@@ -1049,7 +1080,7 @@ function RouteCardMasterPage(){
   const initial=[];const [rows,setRows]=useStoredRows('dfab-erp-route-card-v2',initial);const [screen,setScreen]=useState('list');useEffect(()=>{document.querySelector('.page-transition-shell>.content')?.scrollTo(0,0)},[screen]);const [statusFilter,setStatusFilter]=useState('');const [editing,setEditing]=useState(-1);const [form,setForm]=useState({product:'',description:'',remarks:'',number:`RC/26/${String(rows.length+414).padStart(4,'0')}`,date:todayISO(),revision:'R01',drawing:'',drawingRevision:''});const [lines,setLines]=useState([{process:'',description:'',type:'In-house',qc:'Yes',workCenter:'',machine:'',setup:'0',cycle:'0',remarks:''}]);
   const masterSave=useSaveMasterDocument('dfab-erp-route-card-v2',rows,setRows,'dfab-erp-route-details-v1',details,setDetails);
   const openForm=(r=null)=>{setEditing(r?rows.indexOf(r):-1);setForm(r?{product:r[1],description:r[1],remarks:'',number:r[0],date:todayISO(),revision:r[3],drawing:r[4],drawingRevision:''}:{product:'',description:'',remarks:'',number:`RC/26/${String(rows.length+414).padStart(4,'0')}`,date:todayISO(),revision:'R01',drawing:'',drawingRevision:''});setLines([{process:'',description:'',type:'In-house',qc:'Yes',workCenter:'',machine:'',setup:'0',cycle:'0',remarks:''}]);if(r&&details[r[0]]){setForm(v=>({...v,...details[r[0]].form}));setLines(details[r[0]].lines)}setScreen('form')};
-  const save=async status=>{if(!form.product||!form.number){alert('Route Card Product and Number are required.');return}if(rows.some((r,i)=>i!==editing&&r[0]===form.number)){alert('Document number already exists.');return}const row=[form.number,form.product,form.date,form.revision,form.drawing||'-',status];if(!await masterSave.save(row,{form,lines},editing))return;setScreen('list')};const cards=['All Route Cards','Active Route Cards','Approval Pending','Deactivated Route Cards','Rejected Route Cards','Route Cards in Draft'].map((label,i)=>({...productCards[i],label,value:i===0?rows.length:rows.filter(r=>r[5]===['','ACTIVE','APPROVAL PENDING','INACTIVE','REJECTED','DRAFT'][i]).length}));
+  const save=async status=>{if(!form.product||!form.number){alert('Route Card Product and Number are required.');return}if(!lines.length||lines.some(line=>!line.process?.trim()||!Number.isFinite(Number(line.setup))||Number(line.setup)<0||!Number.isFinite(Number(line.cycle))||Number(line.cycle)<0)){alert('Add at least one process with valid non-negative setup and cycle times.');return}if(rows.some((r,i)=>i!==editing&&r[0]===form.number)){alert('Document number already exists.');return}const row=[form.number,form.product,form.date,form.revision,form.drawing||'-',status];if(!await masterSave.save(row,{form,lines},editing))return;setScreen('list')};const cards=['All Route Cards','Active Route Cards','Approval Pending','Deactivated Route Cards','Rejected Route Cards','Route Cards in Draft'].map((label,i)=>({...productCards[i],label,value:i===0?rows.length:rows.filter(r=>r[5]===['','ACTIVE','APPROVAL PENDING','INACTIVE','REJECTED','DRAFT'][i]).length}));
   if(screen==='form')return <main className="content page-shell product-sheet premium-form-page"><div className="page-title-row"><button type="button" className="erp-form-back" onClick={()=>setScreen('list')} aria-label="Back to records"><ArrowLeft size={17}/> Back</button><h1>{editing>=0?'Edit Route Card':'Create Route Card'}</h1><div className="action-pills"><button className="action-pill blue" disabled={masterSave.saving} onClick={()=>save('APPROVAL PENDING')}><Send size={15}/> Submit for Approval</button><button className="action-pill green" disabled={masterSave.saving} onClick={()=>save('DRAFT')}><Save size={15}/> Save as Draft</button><button className="action-pill gray" onClick={()=>setScreen('list')}><X size={15}/> Cancel</button></div></div><div className="divider"/><section className="card product-form-card"><FormSectionHeading title="Route card details" description="Define the product revision and its production operations." icon={Route}/><div className="erp-form-grid">{[['Route Card Product*','product'],['Product Description','description','textarea'],['Remarks','remarks','textarea'],['Route Card Number*','number'],['Issue Date*','date','date'],['Route Card Revision No.*','revision'],['Drawing No.','drawing'],['Drawing Revision','drawingRevision']].map(([l,k,t='text'])=><label key={k}><span>{l}</span>{t==='textarea'?<textarea value={form[k]} onChange={e=>setForm({...form,[k]:e.target.value})}/>:<DatabaseSuggestInput label={l} type={t} value={form[k]} onChange={e=>setForm({...form,[k]:e.target.value})} onResolved={(value,product)=>{if(k==='product'&&product)setForm(v=>({...v,product:value,description:product[1]||v.description,drawing:objectRows('dfab-erp-products-details-v1')[product[0]]?.drawingNo||v.drawing,drawingRevision:objectRows('dfab-erp-products-details-v1')[product[0]]?.drawingRevision||v.drawingRevision}))}}/>}</label>)}</div><div className="line-section-head"><b>Route Processes</b><button className="action-pill blue" onClick={()=>setLines(v=>[...v,{process:'',description:'',type:'In-house',qc:'Yes',workCenter:'',machine:'',setup:'0',cycle:'0',remarks:''}])}><Plus size={14}/> Add Process</button></div><EditableLines columns={['Process Name','Description','Process Type','QC','Work Center','Machine','Setup Time','Cycle Time','Remarks']} keys={['process','description','type','qc','workCenter','machine','setup','cycle','remarks']} rows={lines} setRows={setLines}/></section></main>;
   return <main className="content page-shell"><h1>Route Cards</h1><div className="divider"/><StatCards items={cards} onSelect={i=>setStatusFilter(['','ACTIVE','APPROVAL PENDING','INACTIVE','REJECTED','DRAFT'][i])}/><div className="toolbar-row route-toolbar"><div>{statusFilter&&<button className="clear-filter-chip" onClick={()=>setStatusFilter('')}>{statusFilter} <X size={12}/></button>}</div><button className="action-pill blue" onClick={()=>openForm()}><Plus size={15}/> Create new Route Card</button></div><MasterRowsTable columns={['Route Card No','Product','Issue Date','Revision','Drawing No','Status']} rows={rows.filter(r=>!statusFilter||r[5]===statusFilter)} setRows={setRows} onEdit={openForm}/></main>
 }

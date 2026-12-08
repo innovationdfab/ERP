@@ -18,8 +18,21 @@ export function documentAmounts(doc){
  result.gross=roundMoney(result.gross+number(doc.adjustment));
  return result;
 }
+/** Return all mandatory release fields together without changing draft validation. */
+export function releaseRequiredFields(doc){
+ const missing=[];
+ if(!doc.party?.trim()&&Boolean(schemas[doc.module]?.party))missing.push(schemas[doc.module].party);
+ if(!doc.assignment?.user?.trim())missing.push('Next responsible user');
+ if(!doc.assignment?.department)missing.push('Next department');
+ if(!doc.assignment?.due)missing.push('Task target date');
+ const mandatory={'Sales Orders':['Customer PO Dt.','C Number','A Number'],'GRN':['Supplier Invoice No.','Supplier Invoice Dt.','PO Ref. Dt.','Work Order No'],'Proforma Invoice':['Advance Payment Amount'],'Inward Quality Rejection':['Supplier Invoice No.','Supplier Invoice Dt.']};
+ for(const label of mandatory[doc.module]||[])if(!String(doc.header?.[label]??'').trim())missing.push(label);
+ return missing;
+}
+
 export function validateDocument(doc,{draft=false}={}){
  if(!validDate(doc.date))return 'Enter a valid document date.';
+ if(!draft){const missing=releaseRequiredFields(doc);if(missing.length)return `Assign or complete required fields before release: ${missing.join(', ')}.`;}
  if(!doc.party?.trim()&&Boolean(schemas[doc.module]?.party))return 'Select the customer, prospect, vendor or supplier.';
  if(!draft&&(!doc.assignment?.user?.trim()||!doc.assignment?.department||!doc.assignment?.due))return 'Assign the next task to a user and department with a target date.';
  if(!draft&&doc.assignment.due<doc.date)return 'Target date cannot be before the document date.';

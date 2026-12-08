@@ -11,3 +11,5 @@
 .erp-dialog-actions .erp-dialog-accept:hover{background:#16498e}
 @media(max-width:500px){.erp-app-dialog{padding:20px;border-radius:13px}.erp-dialog-actions button{flex:1}}
 @media(prefers-reduced-motion:reduce){.erp-dialog-actions button{transition:none}}
+
+.erp-dialog-typed{display:grid;gap:8px;margin:18px 0;text-align:left;color:#334b61;font-size:13px}.erp-dialog-typed input{width:100%;padding:10px;border:1px solid #9db1c5;border-radius:6px;color:#1a344f}.erp-dialog-accept:disabled{opacity:.45;cursor:not-allowed}

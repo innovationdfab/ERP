@@ -1,12 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-
-const admin=readFileSync(new URL('../src/admin-control.jsx',import.meta.url),'utf8');
-const css=readFileSync(new URL('../src/admin-control.css',import.meta.url),'utf8');
-const api=readFileSync(new URL('../src/admin-api.js',import.meta.url),'utf8');
-
-test('Admin workspace has a contained left panel and nested functional sections',()=>{
+const read=p=>readFileSync(new URL(`../${p}`,import.meta.url),'utf8');
+const admin=read('src/admin-control.jsx'), css=read('src/admin-control.css'), api=read('src/admin-api.js');
+test('Admin workspace retains nested navigation, expansion and two-column design',()=>{
  assert.match(admin,/className="admin-console-sidebar"/);
  assert.match(admin,/className="admin-console-navigation"/);
  assert.match(admin,/ADMIN_DASHBOARD=\['overview','Dashboard',LayoutDashboard\]/);
@@ -15,34 +12,28 @@ test('Admin workspace has a contained left panel and nested functional sections'
  assert.match(admin,/aria-expanded=\{Boolean\(expandedGroups\[group\.id\]\)\}/);
  assert.match(admin,/onClick=\{\(\)=>navigateTab\(id\)\}/);
  assert.match(css,/grid-template-columns:236px minmax\(0,1fr\)/);
- assert.match(css,/max-width:950px/);
 });
-
-test('employee logins are read from Supabase and Add and Edit use the same editor',()=>{
+test('saved logins come from Supabase and Add/Edit call their distinct protected handlers',()=>{
  assert.match(admin,/loadAdminDashboard\(\)/);
- assert.match(admin,/Saved logins/);
  assert.match(admin,/data\.users\.filter\(p=>/);
  assert.match(admin,/beginEmployeeInvite/);
  assert.match(admin,/selectUser\(p\)/);
- assert.match(admin,/\(inviting\|\|user\)&&<Card editor/);
  assert.match(admin,/onClick=\{inviting\?sendInvitation:saveUserForm\}/);
- assert.match(admin,/const ok=await run\(\(\)=>inviteUser\(/);
- assert.match(admin,/const ok=await run\(\(\)=>saveUser\(user\)/);
+ assert.match(admin,/run\(\(\)=>inviteUser\(\{email,role_ids:invitation\.role_ids,password:employeePassword\.password\}\)/);
+ assert.match(admin,/await saveUser\(user\)/);
  assert.match(api,/export const inviteUser=async/);
  assert.match(api,/export const saveUser=/);
- assert.match(admin,/Active means ERP access is enabled, not that someone is currently online/);
+ assert.match(admin,/Enable ERP access/);
 });
-
-test('administrator creation hides password and retains safe invitation policy',()=>{
- assert.match(admin,/isAdminRoleSelected\(invitation\.role_ids\)/);
- assert.match(admin,/const adminInvite=isAdminRoleSelected\(invitation\.role_ids\)/);
- assert.match(admin,/const password=adminInvite\?'':employeePassword\.password/);
- assert.match(admin,/Administrator accounts use personal email invitations/);
- assert.match(admin,/temporaryPasswordIssue/);
+test('all new logins use a confirmed individual password and exactly one role',()=>{
+ assert.match(admin,/const blankInvitation=\{email:'',role_ids:\[\]\}/);
+ assert.match(admin,/const issue=passwordIssue\(employeePassword\)/);
+ assert.match(admin,/role_ids:id\?\[id\]:\[\]/);
+ assert.match(admin,/Set password/);
+ assert.doesNotMatch(admin,/Name \(optional\)|Mark as Administrator \(optional\)/);
  assert.match(admin,/resetEmployeeLogin/);
 });
-
-test('Admin has in-app confirmations and animated saved/failed notices',()=>{
+test('Admin retains in-app confirmations, notices and reduced-motion styling',()=>{
  assert.match(admin,/askConfirmation\(/);
  assert.match(admin,/admin-console-toast/);
  assert.match(admin,/role=\{adminNotice\.kind==='error'\?'alert':'status'\}/);

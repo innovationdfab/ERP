@@ -314,6 +314,45 @@ export async function commitProcessChanges(changes, expected, action = 'save') {
   }
 }
 
+/** Atomically assign the document number and save all related JSON sections.
+ * A failed save rolls back the number allocation on the Supabase server. */
+export async function commitNumberedProcess(changes, expected, type, prefix, year, action='save') {
+ if(!initialized||!accessToken)throw new Error('Supabase session is not ready. Please log in again.');
+ assertWriteAllowed();
+ const keys=Object.keys(changes);
+ if(!keys.includes(`dfab-process-${type}`))throw new Error('New document storage section is missing.');
+ const base=structuredClone(expected),payload=structuredClone(changes);
+ for(const key of keys){assertCloudKey(key);if(!samePayload(base[key],cachedPayload(key)))throw new QueuedChangeConflict('The ERP data changed since this document was opened. Refresh before retrying.');}
+ const token=accessToken,revision=sessionRevision;
+ const operation=writeQueue.catch(()=>undefined).then(async()=>{
+  assertSession(revision);assertWriteAllowed();
+  for(const key of keys)checkQueuedSnapshot(key,base[key]);
+  let number;
+  try{
+   number=await rpc('erp_commit_process_numbered',{
+    p_document_type:type,p_prefix:prefix,p_financial_year:year,
+    p_changes:payload,p_expected:base,p_action:action
+   },{accessToken:token});
+  }catch(error){
+   if(isMissingIntegrityRpc(error,'erp_commit_process_numbered'))throw new Error('Atomic numbering is unavailable. Apply supabase/migrations/20261208_atomic_process_numbers.sql before creating new documents.');
+   throw error;
+  }
+  if(typeof number!=='string'||!number.startsWith(`${prefix}/${year}/`)||!/^\d{5,}$/.test(number.slice(`${prefix}/${year}/`.length)))throw new Error('Supabase returned an invalid document number. Reload to reconcile the saved record.');
+  assertSession(revision);
+  const materialized=JSON.parse(JSON.stringify(payload).replaceAll('__ERP_PENDING_NUMBER__',number));
+  for(const key of keys){cache.set(key,materialized[key]);committed.set(key,materialized[key]);}
+  emit('erp-cloud-change',{type:'process-commit'});
+  emit('erp-storage-saved',{key:keys.join(', ')});
+  emit('erp-operation-feedback',{title:'Created'});
+  return number;
+ });
+ writeQueue=operation;
+ try{return await operation;}catch(error){
+  if(revision===sessionRevision&&!(error instanceof QueuedChangeConflict)&&!writeErrors.length)reportWriteFailure('erp_commit_process_numbered',error,true);
+  throw error;
+ }
+}
+
 export async function nextProcessNumber(type, prefix, year) {
   if (!initialized || !accessToken) throw new Error('Supabase session is not ready. Please log in again.');
   assertWriteAllowed();
