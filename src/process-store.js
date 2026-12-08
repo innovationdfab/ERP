@@ -5,7 +5,7 @@ import {readStored,isoDate,todayISO} from './erp-utils.js';
 import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';
 import {schemas,sideKey,rowKey,newLine,OWNERS,nextStages} from './process-schema.js';
 import {partyMasterOptions} from './party-master.js';
-import {applyFetch,fetchAvailability,validateFetchedDocument,resolveLineHsn} from './process-fetch.js';
+import {applyFetch,fetchAvailability,validateFetchedDocument,resolveLineHsn,fillProductLineDetails} from './process-fetch.js';
 import {documentAmounts,projectRow,canForward,paymentBalance,validateDocument,validateReleaseChain} from './process-rules.js';
 import {detailsFromRow} from './reference-forms.js';
 let pendingOpen=null;
@@ -54,6 +54,12 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
  const doc=structuredClone(input);
  if(!doc.number&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
+ // Commit the product-master HSN and UOM, not just a transient register projection.
+ doc.lines=(doc.lines||[]).map(line=>fillProductLineDetails(line));
+ if(doc.module==='Delivery Challan'&&!['DRAFT','REJECTED'].includes(doc.status)){
+   // Source form and invoice creation must use the same persisted header value.
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(doc.header?.['Invoice Due Date']||''))||doc.header['Invoice Due Date']<doc.date)throw new Error('Invoice Due Date on or after the Challan date is required before approval.');
+ }
  const validation=validateDocument(doc,{draft:['DRAFT','REJECTED'].includes(doc.status)});if(validation)throw new Error(validation);
  const chainIssue=validateReleaseChain(doc,allProcessDocuments(configs));if(chainIssue)throw new Error(chainIssue);
  const fetchIssue=doc.status==='REJECTED'?'':validateFetchedDocument(doc,allProcessDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
@@ -118,7 +124,18 @@ export async function forwardProcessDocument(doc,target,configs){
  if(target==='Work Order'&&['Inward QC','Outward QC','Inward Quality'].includes(doc.module)){
   const existingJob=findExistingJobWorkOrder(doc,allProcessDocuments(configs));
   if(existingJob.length>1)throw new Error(`Several Work Orders already exist for this Sales Order: ${existingJob.map(d=>d.number).join(', ')}. Choose the correct existing order.`);
-  if(existingJob.length===1){pendingOpen={module:'Work Order',number:existingJob[0].number};return existingJob[0];}
+  if(existingJob.length===1){
+    const workOrder=existingJob[0];
+    // Persist the QC trace on the original job without generating a new number.
+    // Only add a reference when the current approved QC is not already linked.
+    const qcKey=`${doc.module} · ${doc.number}`;
+    if(workOrder.header?.['Linked QC Reference']!==qcKey){
+      const snapshot=snapshotForEdit();
+      const linked={...workOrder,header:{...workOrder.header,'Linked QC Reference':qcKey},references:{...workOrder.references,[doc.module]:doc.number}};
+      await saveProcessDocument(linked,configs,snapshot,'save');
+    }
+    pendingOpen={module:'Work Order',number:workOrder.number};return workOrder;
+  }
  }
 
  const all=processDocuments(target,configs),existing=all.find(d=>d.source?.module===doc.module&&d.source?.number===doc.number);
@@ -127,6 +144,12 @@ export async function forwardProcessDocument(doc,target,configs){
  const selected=Object.fromEntries(available.filter(a=>a.pending>0).map(a=>[a.line.id,String(a.pending)]));
  if(!Object.keys(selected).length)throw new Error('All source items have already been assigned to this stage.');
  const targetDoc=applyFetch(freshDocument(target,doc.flow),doc,selected,documents);if(doc.is_test)targetDoc.is_test=true;
+ if(target==='Sales Invoice'){
+   const due=doc.module==='Delivery Challan'?doc.header?.['Invoice Due Date']:targetDoc.header?.['Due Date'];
+   if(doc.module==='Delivery Challan'&&!/^\d{4}-\d{2}-\d{2}$/.test(String(due||'')))throw new Error('Set and save Invoice Due Date on the Delivery Challan before continuing to Sales Invoice.');
+   targetDoc.header={...targetDoc.header,'Due Date':due||targetDoc.header?.['Due Date']};
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(targetDoc.header['Due Date']||'')))throw new Error('Invoice Due Date is missing. Open the source document and save the date first.');
+ }
  if(target==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.module)){
   pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;
  }

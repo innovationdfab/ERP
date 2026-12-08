@@ -72,7 +72,7 @@ test('slow session restore preserves saved auth and offers explicit retry',()=>{
  const src=text('src/main.jsx');
  assert.match(src,/setRestoreDelayed\(true\)/);
  assert.match(src,/Retry connection/);
- assert.match(src,/const definitivelyInvalid=error\?\.status===401;/);
+ assert.match(src,/const definitivelyInvalid=error\?\.status===401\|\|error\?\.status===403;/);
  assert.doesNotMatch(src,/setSessionChecking\(false\);setAuthLoading\(false\);\s*setLampOn/);
 });
 test('invoice HSN and recovery controls are represented in document UI',()=>{

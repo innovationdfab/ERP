@@ -27,11 +27,11 @@ test('invalid BOM components cannot be pushed into procurement',()=>{
 });
 test('Inward QC inspector is a controlled select bound to inspection.inspector',()=>{
  const jsx=source('../src/process-workspace.jsx');
- assert.match(jsx,/k==='inspector'\?\[/);
+ assert.match(jsx,/k==='inspector'\?inspectorOptions/);
  assert.match(jsx,/\[k\]:v/);
  assert.match(jsx,/key==='Inspector'&&QUALITY_MODULES.includes\(title\)/);
  assert.match(jsx,/inspection:\{\.\.\.v.inspection,inspector:value\}/);
- assert.match(jsx,/dfab-erp-Users/);
+ assert.match(jsx,/activeResponsibleUsers\(\)\.map\(employee=>employee.id\)/);
 });
 test('QA candidates need explicit admin selection and typed confirmation',()=>{
  const jsx=source('../src/test-record-governance.jsx');

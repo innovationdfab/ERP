@@ -28,7 +28,7 @@ export function setTestCreationMode(enabled){
 const normalize=value=>String(value??'').trim();
 // These exact QA identities were explicitly identified for isolation. A saved
 // administrator override (including false) always takes precedence.
-const confirmedQaReferences=new Set(['SQ/26-27/00001','QT/26/0098','QT/26/0099','DC/26/0750']);
+const confirmedQaReferences=new Set(['SQ/26-27/00001','QT/26/0098','QT/26/0099','DC/26/0750','WK/26-27/00001']);
 export function isConfirmedQaRecord(storageKey,record){
  const row=record?.legacyRow||record;
  const ref=record?.number??(Array.isArray(row)?row[storageKey==='dfab-erp-sales-invoices-v2'?1:0]:row?.code);
@@ -84,6 +84,7 @@ export function visiblePartyOptions(storageKey,rows){return visibleRows(storageK
 export function isTestParty(name){
   const needle=normalize(name).toLowerCase();
   if(!needle)return false;
+  if(needle==='qa test customer - do not process'||needle==='qa test vendor - do not order')return !includeTestRecords();
   for(const key of MASTER_KEYS){
     const rows=readCloudValue(key,[]);
     if(!Array.isArray(rows))continue;
@@ -141,6 +142,15 @@ export function isVisibleSearchHit(hit){
 /** For persisted report projections that contain record numbers/party names. */
 export function visibleReportRows(rows){
   const hidden=new Set();
+  if(!includeTestRecords()){
+    const types={'SQ':'Sales Quotations','QT':'Sales Quotations','DC':'Delivery Challan','WK':'Work Order'};
+    for(const ref of confirmedQaReferences){
+      const module=types[ref.split('/')[0]];
+      if(module&&!isVisibleRecord(`dfab-process-${module}`,{number:ref}))hidden.add(ref.toLowerCase());
+    }
+    hidden.add('qa test customer - do not process');
+    hidden.add('qa test vendor - do not order');
+  }
   for(const [key,entry]of Object.entries(metadata())){
     if(!entry.archived&&(!entry.is_test||includeTestRecords()))continue;
     const ref=key.split('::').slice(1).join('::');if(ref)hidden.add(ref.toLowerCase());

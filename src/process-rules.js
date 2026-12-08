@@ -37,11 +37,13 @@ export function validateDocument(doc,{draft=false}={}){
  if(!draft&&(!doc.assignment?.user?.trim()||!doc.assignment?.department||!doc.assignment?.due))return 'Assign the next task to a user and department with a target date.';
  if(!draft&&doc.assignment.due<doc.date)return 'Target date cannot be before the document date.';
  if(!draft){const required={'Sales Orders':['Customer PO Dt.','C Number','A Number'],'GRN':['Supplier Invoice No.','Supplier Invoice Dt.','PO Ref. Dt.','Work Order No'],'Proforma Invoice':['Advance Payment Amount'],'Inward Quality Rejection':['Supplier Invoice No.','Supplier Invoice Dt.']};for(const label of required[doc.module]||[])if(!String(doc.header?.[label]??'').trim())return `${label} is required before release.`;}
+ if(doc.module==='Delivery Challan'&&!draft&&(!validDate(doc.header?.['Invoice Due Date'])||doc.header['Invoice Due Date']<doc.date))return 'Invoice Due Date on or after the Challan date is required before approval.';
  if(doc.module==='Sales Invoice'&&doc.header?.['Credit Days']!==undefined&&doc.header['Credit Days']!==''&&(!/^\d+$/.test(doc.header['Credit Days'])||Number(doc.header['Credit Days'])>3650))return 'Credit Days must be a whole number from 0 to 3650.';
  if(doc.module==='Sales Invoice'&&!draft&&(!validDate(doc.header?.['Due Date'])||doc.header['Due Date']<doc.date))return 'Enter an invoice due date on or after its document date.';
  if(!doc.lines?.length)return 'Add at least one product line.';
  for(const [i,line]of doc.lines.entries()){
   if(!(line.code?.trim()||line.description?.trim()))return `Line ${i+1}: enter a product or description.`;
+  if(doc.module==='Sales Invoice'&&!String(line.hsn||'').trim())return `Line ${i+1}: HSN code is required for invoicing. Select a product with HSN in Masters or enter a valid HSN.`;
   if(!Number.isFinite(number(line.quantity))||number(line.quantity)<=0)return `Line ${i+1}: quantity must be greater than zero.`;
   if(!Number.isFinite(number(line.rate))||number(line.rate)<0)return `Line ${i+1}: rate must be non-negative.`;
   for(const field of ['discount','cgst','sgst','igst'])if(!Number.isFinite(number(line[field]))||number(line[field])<0||number(line[field])>100)return `Line ${i+1}: ${field} must be between 0 and 100.`;

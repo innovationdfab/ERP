@@ -101,6 +101,17 @@ export function resolveLineHsn(line,products,detailsByCode){
 export function sourceLineHsn(line){
  return resolveLineHsn(line,readStored('dfab-erp-products-v3',[]),readStored('dfab-erp-products-details-v1',{}));
 }
+/** Fill missing ERP product classifications without overriding user-entered tax rates. */
+export function fillProductLineDetails(line,products=readStored('dfab-erp-products-v3',[]),detailsByCode=readStored('dfab-erp-products-details-v1',{})){
+ const master=(products||[]).find(row=>Array.isArray(row)&&(
+   String(row[0]||'').trim().toLowerCase()===String(line.code||'').trim().toLowerCase()||
+   String(row[1]||'').trim().toLowerCase()===String(line.description||'').trim().toLowerCase()));
+ const details=master?detailsByCode?.[master[0]]||{}:{};
+ const tax=Number(details.gst);
+ const noTaxFields=['cgst','sgst','igst'].every(k=>line[k]===undefined||line[k]===null||line[k]==='');
+ return {...line,hsn:resolveLineHsn(line,products,detailsByCode),uom:line.uom||master?.[4]||'',
+   ...(noTaxFields&&details.gst!==undefined&&Number.isFinite(tax)&&tax>=0?{cgst:String(tax/2),sgst:String(tax/2),igst:'0'}:{})};
+}
 export function datePlusDays(date,days=30){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return '';
  const start=new Date(`${date}T12:00:00Z`);
@@ -193,7 +204,7 @@ export function applyFetch(target,source,selection,documents){
   result.header={...result.header,'Indent Remarks':exploded.unmatched.length?`No approved BOM for: ${exploded.unmatched.map(row=>row.code||row.description).join(', ')}. Add the missing raw-material lines manually before submitting. Contract finished items must not be ordered as materials.`:'Raw materials expanded from approved production BOM.'};
  }
  // Inherit product HSN only where the source did not already supply it.
- result.lines=result.lines.map(line=>({...line,hsn:sourceLineHsn(line)}));
+ result.lines=result.lines.map(line=>fillProductLineDetails(line));
  if(target.module==='Sales Invoice'){
   const hasDefaultDue=!target.number&&target.header?.['Due Date']===target.date&&String(target.header?.['Credit Days'])==='0';
   const rawCredit=result.header['Credit Days'];
