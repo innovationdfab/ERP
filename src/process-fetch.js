@@ -8,6 +8,7 @@ export const REFERENCE_FETCH_SOURCES={
  'Sales Quotations':['Sales Orders','Sales Enquiries'],
  'Sales Orders':['Sales Quotations','Job Work Inward'],
  'Purchase Orders':['Purchase Indents','Outsource Issue DC'],
+ 'Purchase Indents':['Sales Orders','Work Order'],
  'GRN':['Purchase Orders'], 'Purchase':['GRN'],
  'Work Order':['Sales Orders','Rejection Note'],
  'Production Output':['Work Order'], 'Outward QC':['Production Output'],

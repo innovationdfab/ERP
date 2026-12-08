@@ -17,6 +17,16 @@ export default function TestRecordGovernance(){
     setBusy(item.id);setError('');setMessage('');
     try{await updateTestRecord(item.id,patch,localStorage.getItem('dfab-erp-user-email')||'Administrator');setMessage(`${verb} confirmed for ${item.label}.`);setTick(n=>n+1);}catch(e){setError(e.message||'Could not update test-record flag.');}finally{setBusy('');}
   };
+  const selectedUnmarked=inventory.filter(item=>selected.includes(item.id)&&!item.is_test&&!item.archived);
+  const flagBatch=async()=>{
+    if(!selectedUnmarked.length)return;
+    const list=selectedUnmarked.map(item=>item.label).join('\n');
+    if(!await askTypedConfirmation(`Mark these ${selectedUnmarked.length} records as QA/test? Review the list carefully; never classify real data as test.\n${list}`,`FLAG ${selectedUnmarked.length} TEST RECORDS`))return;
+    setBusy('flagging');setError('');setMessage('');let done=0;
+    try{for(const item of selectedUnmarked){await updateTestRecord(item.id,{is_test:true,archived:false});done++;}setSelected([]);setMessage(`${done} records flagged as test. They are now hidden from live ERP views.`);}
+    catch(error){setError(`Flagged ${done}/${selectedUnmarked.length}; stopped: ${error.message}`);}
+    finally{setBusy('');setTick(n=>n+1);}
+  };
   const selectedTests=inventory.filter(item=>selected.includes(item.id)&&item.is_test&&!item.archived);
   const archiveBatch=async()=>{
     if(!selectedTests.length)return;
@@ -38,13 +48,15 @@ export default function TestRecordGovernance(){
       <select aria-label="Classification filter" value={mode} onChange={e=>setMode(e.target.value)}><option value="all">All records</option><option value="test">Flagged test ({counts.test})</option><option value="archived">Archived ({counts.archived})</option><option value="unmarked">Not marked</option></select>
     </div>
     <div className="admin-tools" style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
+      <button type="button" className="action-pill gray" disabled={Boolean(busy)} onClick={()=>setSelected(filtered.filter(item=>!item.archived).map(item=>item.id))}>Select matching records</button>
+      <button type="button" className="action-pill blue" disabled={Boolean(busy)||!selectedUnmarked.length} onClick={flagBatch}>Mark selected as QA/test ({selectedUnmarked.length})</button>
       <button type="button" className="action-pill gray" disabled={Boolean(busy)} onClick={()=>setSelected(inventory.filter(item=>item.is_test&&!item.archived).map(item=>item.id))}>Select all flagged test records</button>
       <button type="button" className="action-pill red" disabled={Boolean(busy)||!selectedTests.length} onClick={archiveBatch}>Archive selected QA records ({selectedTests.length})</button>
       {selectedTests.length>0&&<span>{selectedTests.length} explicitly flagged test record(s) selected. Exact record list is shown before confirmation.</span>}
     </div>
     <p className="admin-feedback" role="status">Showing {filtered.length} of {inventory.length} indexed records. Flags are stored in the separate administrator-controlled Supabase table; archived records remain recoverable.</p>
     {error&&<p className="admin-feedback error" role="alert">{error}</p>}{message&&<p className="admin-feedback success" role="status">{message}</p>}
-    <div className="admin-table-wrap"><table><thead><tr><th>Select</th><th>Record</th><th>Section</th><th>Classification</th><th>Action</th></tr></thead><tbody>{filtered.map(item=><tr key={item.id}><td><input type="checkbox" aria-label={`Select test ${item.label}`} checked={selected.includes(item.id)} disabled={!item.is_test||item.archived||Boolean(busy)} onChange={event=>setSelected(old=>event.target.checked?[...old,item.id]:old.filter(id=>id!==item.id))}/></td><td>{item.label}</td><td>{item.storageKey.replace(/^dfab-(process|erp)-/,'')}</td><td>{item.archived?'Archived test':item.is_test?'Test':'Live'}</td><td><div className="admin-inline-actions">{!item.is_test?<button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{is_test:true},'Mark test')}>Mark as test</button>:<><button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{is_test:false,archived:false},'Return live')}>Return live</button>{item.archived?<button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{archived:false},'Restore')}>Restore</button>:<button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{archived:true},'Archive')}>Archive</button>}</>}</div></td></tr>)}</tbody></table></div>
+    <div className="admin-table-wrap"><table><thead><tr><th>Select</th><th>Record</th><th>Section</th><th>Classification</th><th>Action</th></tr></thead><tbody>{filtered.map(item=><tr key={item.id}><td><input type="checkbox" aria-label={`Select test ${item.label}`} checked={selected.includes(item.id)} disabled={item.archived||Boolean(busy)} onChange={event=>setSelected(old=>event.target.checked?[...old,item.id]:old.filter(id=>id!==item.id))}/></td><td>{item.label}</td><td>{item.storageKey.replace(/^dfab-(process|erp)-/,'')}</td><td>{item.archived?'Archived test':item.is_test?'Test':'Live'}</td><td><div className="admin-inline-actions">{!item.is_test?<button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{is_test:true},'Mark test')}>Mark as test</button>:<><button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{is_test:false,archived:false},'Return live')}>Return live</button>{item.archived?<button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{archived:false},'Restore')}>Restore</button>:<button type="button" disabled={Boolean(busy)} onClick={()=>act(item,{archived:true},'Archive')}>Archive</button>}</>}</div></td></tr>)}</tbody></table></div>
     {!filtered.length&&<p className="admin-empty">No records match your filters.</p>}
   </section>;
 }

@@ -19,9 +19,9 @@ test('context preserves the manufacturing, labour, material and outsourcing bran
   const doc={module,flow},copy=structuredClone(doc),context=transactionContext(doc);
   assert.deepEqual(context.next,nextStages(doc));assert.deepEqual(context.sources,fetchSourceTypes(module));assert.deepEqual(doc,copy);
  }
- assert.deepEqual(transactionContext({module:'Sales Orders',flow:'manufacturing'}).next,['Purchase Orders']);
+ assert.deepEqual(transactionContext({module:'Sales Orders',flow:'manufacturing'}).next,['Purchase Orders','Purchase Indents']);
  assert.deepEqual(transactionContext({module:'Sales Orders',flow:'labour'}).next,['Work Order']);
- assert.deepEqual(transactionContext({module:'Work Order',flow:'manufacturing'}).next,['Route Cards','Material Request','Outsource Issue DC']);
+ assert.deepEqual(transactionContext({module:'Work Order',flow:'manufacturing'}).next,['Route Cards','Material Request','Outsource Issue DC','Purchase Indents']);
 });
 test('stock pages do not imply that they are manufacturing milestones',()=>{
  for(const module of ['Opening Stock','Excess Stock','Shortage Stock','Scrap Entry']){

@@ -90,7 +90,8 @@ export function nextStages(doc){
  const primary=doc.module==='Route Cards'&&doc.productionIncluded?'Outward QC':index>=0?flow[index+1]:null;
  const branches={'Purchase Indents':'Purchase Orders','Material Request':'Material Issue','Material Issue':'Route Cards','Outsource Issue DC':'Outsource Receipt','Outsource Receipt':'Inward QC','Sales Return':'Credit Note','Job Work Return DC':'Sales Invoice','Purchase':'Vendor Payments'};
  const result=primary?[primary]:branches[doc.module]?[branches[doc.module]]:schemas[doc.module]?.next?[schemas[doc.module].next]:[];
- if(doc.module==='Work Order')result.push('Material Request','Outsource Issue DC');
+ if(doc.module==='Work Order')result.push('Material Request','Outsource Issue DC','Purchase Indents');
+ if(doc.module==='Sales Orders'&&doc.flow!=='labour')result.push('Purchase Indents');
  if(doc.module==='Inward QC'&&doc.flow!=='labour')result.push('Purchase');
  if(doc.module==='Route Cards')result.push('Outsource Issue DC');
  if(doc.module==='Purchase Indents')result.push('Indent To Order');

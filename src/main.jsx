@@ -476,8 +476,9 @@ function App(){
       try{
         const saved=JSON.parse(savedRaw);
         let auth=saved;
-        if(saved.refresh_token)auth=await retryTransient(()=>refreshSession(saved.refresh_token));
+        if(saved.refresh_token&&(!Number(saved.expires_at)||Number(saved.expires_at)*1000-Date.now()<90000))auth=await retryTransient(()=>refreshSession(saved.refresh_token));
         if(!auth?.access_token)throw new Error('No valid session');
+        // Verify the identity and temporary-password policy before any ERP data RPC.
         const identity=await retryTransient(()=>getAuthUser(auth.access_token));
         if(cancelled)return;
         const email=identity?.email||saved.user||localStorage.getItem('dfab-erp-user-email')||'';
@@ -490,10 +491,12 @@ function App(){
           setPasswordSetup({email,accessToken:auth.access_token});
           return;
         }
+        // Access policy and UI-state are independent once identity is verified.
         setCloudAccessToken(auth.access_token);
-        const permissions=await retryTransient(()=>establishAdminAccess(auth.access_token));
-        if(cancelled)return;
-        await retryTransient(()=>initializeCloudStore(auth.access_token));
+        const [permissions]=await Promise.all([
+          retryTransient(()=>establishAdminAccess(auth.access_token)),
+          retryTransient(()=>initializeCloudStore(auth.access_token))
+        ]);
         try{await loadTestRecordFlags(auth.access_token);}catch{setToast('Test-record isolation is unavailable. Apply the additive Supabase test-record migration.');}
         const restored=permissions.is_admin?await restorePreviousErpDataOnce():{restored:false};
         if(restored.restored)await initializeCloudStore(auth.access_token);
