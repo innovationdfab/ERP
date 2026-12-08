@@ -4,6 +4,7 @@ import { PremiumUploadField } from './premium-forms.jsx';
 import { isoDate } from './erp-utils.js';
 import { referenceFetch } from './reference-forms.js';
 import { allowedFetchRecord } from './document-fetch.js';
+import { ResponsibleUserSelect } from './responsible-user-select.jsx';
 
 const documentExtensions='.png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.xlsx,.xls,.docx,.doc';
 const suggestionLabel={
@@ -25,6 +26,7 @@ function readReferenceAttachment(file) {
 
 export function ReferenceField({field,value,onChange,Suggest}) {
   const {label,key,type,options,required}=field;
+  if(label==='Next Task Assigned to'||label==='Next responsible user')return <ResponsibleUserSelect label={label} value={value||''} required={required!==false} onChange={selected=>onChange(key,selected)}/>;
   return <label>
     <span className={required?'transaction-required':undefined}>{label}</span>
     {options ? <select value={value || ''} onChange={event=>onChange(key,event.target.value)} required={required}>

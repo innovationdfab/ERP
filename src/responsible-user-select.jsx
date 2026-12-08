@@ -1,0 +1,22 @@
+import React from 'react';
+import {activeResponsibleUsers} from './responsible-user-options.js';
+
+/** Shared controlled employee selector for legacy and process document forms. */
+export function ResponsibleUserSelect({label='Next responsible user',value='',onChange,disabled=false,required=true}) {
+  const errorId=React.useId();
+  const users=activeResponsibleUsers();
+  const missing=users.length===0;
+  // Keep old values visible on historical documents, but do not treat them
+  // as a selectable active employee for a new or revised assignment.
+  const isKnown=users.some(user=>user.id===value);
+  return <label><span>{label}</span>
+    <select aria-label={label} value={value||''} onChange={event=>onChange(event.target.value)}
+      disabled={disabled||missing} required={required} aria-invalid={missing||Boolean(value&&!isKnown)}
+      aria-describedby={missing?errorId:undefined}>
+      <option value="">Select responsible user</option>
+      {value&&!isKnown&&<option value={value} disabled>{value} (not an active employee — select again)</option>}
+      {users.map(user=><option key={user.id} value={user.id}>{user.label}{user.label!==user.id?` (${user.id})`:''}</option>)}
+    </select>
+    {missing&&<small id={errorId} role="alert" className="process-error">No active employees available</small>}
+  </label>;
+}
