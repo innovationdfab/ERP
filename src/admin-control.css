@@ -541,3 +541,10 @@
 /* Role data is loaded from Supabase; show an informative, compact access summary. */
 .admin-role-access-summary,.admin-role-setup-hint{display:block;margin-top:7px;font-size:12px;line-height:1.5;font-weight:500;color:var(--admin-muted,#64748b)}
 .admin-role-setup-hint{color:#a16207}
+
+/* v2: keep admin navigation isolated from its content column. */
+.admin-root[data-layout="admin-console"].admin-simple{display:grid!important;grid-template-columns:236px minmax(0,1fr)!important;align-items:start;isolation:isolate;}
+.admin-root[data-layout="admin-console"] .admin-console-sidebar{min-width:0;z-index:1;color:#f4f9fd!important;}
+.admin-root[data-layout="admin-console"] .admin-console-navigation button:not(.active){color:#dceefa;}
+.admin-root[data-layout="admin-console"] .admin-console-content{min-width:0;position:relative;z-index:0;}
+@media(max-width:899px){.admin-root[data-layout="admin-console"].admin-simple{grid-template-columns:minmax(0,1fr)!important;height:auto!important;overflow:visible!important;}.admin-root[data-layout="admin-console"] .admin-console-sidebar{position:static!important;height:auto!important;max-height:50dvh;overflow-y:auto!important;}.admin-root[data-layout="admin-console"] .admin-console-content{height:auto!important;overflow:visible!important;}}

@@ -1,0 +1,134 @@
+/**
+ * Non-destructive, Supabase-backed test-data classification.
+ * The original record collections remain intact. Only read-only projections are
+ * filtered; editing and saving always use the original unfiltered snapshots.
+ */
+import {readCloudValue,exportCloudSnapshot} from './backend/cloud-store.js';
+import {rpc} from './backend/supabase-rest.js';
+import {schemas} from './process-schema.js';
+
+const MASTER_KEYS=new Set(['dfab-erp-customers-v2','dfab-erp-vendors-v2','dfab-erp-prospects-v2']);
+const DOCUMENT_KEYS=new Set([...Object.keys(schemas).map(name=>`dfab-erp-${name}`),'dfab-erp-sales-invoices-v2']);
+let adminCanInclude=false;
+let includeTests=false;
+let flags={};
+const normalize=value=>String(value??'').trim();
+const metadata=()=>flags;
+export function testRecordId(storageKey,record){
+  const row=record?.legacyRow||record;
+  const number=record?.number??(Array.isArray(row)?row[storageKey==='dfab-erp-sales-invoices-v2'?1:0]:row?.id??row?.code);
+  return `${storageKey}::${normalize(number)}`;
+}
+export function testRecordStatus(storageKey,record){
+  const key=testRecordId(storageKey,record);
+  const otherKey=storageKey.startsWith('dfab-process-')?`dfab-erp-${storageKey.slice('dfab-process-'.length)}`:storageKey.startsWith('dfab-erp-')?`dfab-process-${storageKey.slice('dfab-erp-'.length)}`:'';
+  const alias=otherKey?metadata()[testRecordId(otherKey,record)]||{}:{};
+  const stored=metadata()[key]||{};
+  return {id:key,is_test:Boolean(stored.is_test??alias.is_test??record?.is_test),archived:Boolean(stored.archived??alias.archived??record?.archived)};
+}
+export function includeTestRecords(){return adminCanInclude&&includeTests;}
+export async function loadTestRecordFlags(accessToken){
+  const rows=await rpc('erp_list_test_record_flags',{}, {accessToken});
+  const next={};for(const row of rows||[])next[`${row.storage_key}::${row.record_ref}`]={is_test:Boolean(row.is_test),archived:Boolean(row.archived)};
+  flags=next;
+  if(typeof window!=='undefined')window.dispatchEvent(new Event('erp-cloud-change'));
+  return rows?.length||0;
+}
+export function configureTestVisibility(isAdmin){
+  adminCanInclude=Boolean(isAdmin);
+  if(!adminCanInclude)includeTests=false;
+}
+export function setIncludeTestRecords(visible){
+  if(visible&&!adminCanInclude)throw new Error('Administrator access required.');
+  includeTests=Boolean(visible);
+  if(typeof window!=='undefined')window.dispatchEvent(new Event('erp-test-visibility-change'));
+}
+export function isVisibleRecord(storageKey,record){
+  const {is_test,archived}=testRecordStatus(storageKey,record);
+  if(archived||is_test&&!includeTestRecords())return false;
+  if(!MASTER_KEYS.has(storageKey)&&isTestParty(record?.party||record?.header?.Customer||record?.header?.Vendor))return false;
+  return true;
+}
+export function visibleRows(storageKey,rows){
+  if(!Array.isArray(rows))return rows;
+  return rows.filter(row=>isVisibleRecord(storageKey,row));
+}
+export function visibleDocuments(module,docs){return visibleRows(`dfab-process-${module}`,docs);}
+export function visiblePartyOptions(storageKey,rows){return visibleRows(storageKey,rows);}
+export function isTestParty(name){
+  const needle=normalize(name).toLowerCase();
+  if(!needle)return false;
+  for(const key of MASTER_KEYS){
+    const rows=readCloudValue(key,[]);
+    if(!Array.isArray(rows))continue;
+    for(const row of rows){
+      if(!Array.isArray(row))continue;
+      if([row[0],row[1]].some(value=>normalize(value).toLowerCase()===needle)&&!isVisibleRecord(key,row))return true;
+    }
+  }
+  return false;
+}
+/** No automatic classification by name: a human must confirm every test flag. */
+export function testRecordInventory(snapshot=exportCloudSnapshot()){
+  const records=[],seen=new Set();
+  for(const [key,value]of Object.entries(snapshot)){
+    if(!MASTER_KEYS.has(key)&&!DOCUMENT_KEYS.has(key)&&!key.startsWith('dfab-process-'))continue;
+    const items=Array.isArray(value)?value:key.startsWith('dfab-process-')&&value&&typeof value==='object'?Object.values(value):[];
+    for(const record of items){
+      const id=testRecordId(key,record);
+      if(id.endsWith('::')||seen.has(id))continue;
+      seen.add(id);
+      const status=testRecordStatus(key,record);
+      const label=Array.isArray(record)?[record[key==='dfab-erp-sales-invoices-v2'?1:0],record[1],record[2]].filter(Boolean).join(' · '):[record?.number,record?.party||record?.header?.Customer].filter(Boolean).join(' · ');
+      records.push({id,storageKey:key,label:label||id,...status});
+    }
+  }
+  return records;
+}
+/** Atomic compare-and-swap; never rewrites or deletes real customer/document rows. */
+export async function updateTestRecord(id,patch,actor='Admin'){
+  if(!adminCanInclude)throw new Error('Administrator access required.');
+  if(!id||!patch||!Object.keys(patch).every(key=>['is_test','archived'].includes(key)))throw new Error('Invalid test-record change.');
+  const old=metadata()[id]||{};
+  if(patch.archived===true&&!Boolean(patch.is_test??old.is_test))throw new Error('Only flagged test records can be archived.');
+  const updated={...old,...patch,at:new Date().toISOString(),actor};
+  const split=id.indexOf('::');if(split<1)throw new Error('Invalid record identity.');
+  const storageKey=id.slice(0,split),reference=id.slice(split+2);
+  const token=JSON.parse(localStorage.getItem('dfab-erp-supabase-session')||'{}').access_token;
+  if(!token)throw new Error('Sign in again to update test records.');
+  await rpc('erp_admin_set_test_record_flag',{
+    p_storage_key:storageKey,p_record_ref:reference,p_is_test:Boolean(updated.is_test),p_archived:Boolean(updated.archived)
+  },{accessToken:token});
+  flags={...flags,[id]:updated};
+  if(typeof window!=='undefined')window.dispatchEvent(new Event('erp-cloud-change'));
+  return updated;
+}
+
+/** Server search results are filtered locally until the indexed RPC implements the metadata join. */
+export function isVisibleSearchHit(hit){
+  const reference=normalize(hit?.reference),page=normalize(hit?.page),type=normalize(hit?.type).toLowerCase();
+  if(!reference)return false;
+  const keys=type==='parties'?[`dfab-erp-${page.toLowerCase()}-v2`]:type==='products'?['dfab-erp-products-v3']:[`dfab-process-${page}`,`dfab-erp-${page}`,page==='Sales Invoice'?'dfab-erp-sales-invoices-v2':''];
+  return keys.every(key=>!key||isVisibleRecord(key,{number:reference}));
+}
+/** For persisted report projections that contain record numbers/party names. */
+export function visibleReportRows(rows){
+  const hidden=new Set();
+  for(const [key,entry]of Object.entries(metadata())){
+    if(!entry.archived&&(!entry.is_test||includeTestRecords()))continue;
+    const ref=key.split('::').slice(1).join('::');if(ref)hidden.add(ref.toLowerCase());
+    if(/^(dfab-erp-(customers|vendors|prospects)-v2)::/.test(key)){
+      for(const row of readCloudValue(key.split('::')[0],[]))if(Array.isArray(row)&&String(row[0])===ref){
+        if(row[1])hidden.add(String(row[1]).toLowerCase());
+      }
+    }
+  }
+  return Array.isArray(rows)?rows.filter(row=>!Array.isArray(row)||!row.some(value=>hidden.has(normalize(value).toLowerCase()))):[];
+}
+
+/** Pure predicate for regression tests and safe, deterministic read projections. */
+export function recordVisibleUnderFlags(storageKey,record,recordFlags,include=false){
+ const id=testRecordId(storageKey,record);
+ const flag=recordFlags?.[id]||{};
+ return !flag.archived&&(!flag.is_test||include);
+}

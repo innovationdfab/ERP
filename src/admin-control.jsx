@@ -8,6 +8,8 @@ import {ACTIONS,normalizedEdges,validateTemplateEdges} from './admin-permissions
 import {traceDocument} from './admin-lineage.js';
 import {generateRegisteredFlows} from './admin-workflow-generator.js';
 import {imantraReportDefinitions} from './imantra-integration.js';
+import TestRecordGovernance from './test-record-governance.jsx';
+import {configureTestVisibility} from './test-record-isolation.js';
 import './admin-control.css';
 
 const blankDepartment={code:'',name:'',cost_center:'',active:true};
@@ -45,11 +47,13 @@ function Select({children,...props}){return <select {...props}>{children}</selec
 function Card({title,description,children,editor=false,onClose,busy=false,feedback=''}){return <section className={`admin-card ${editor?'admin-edit-card':''}`}><header className="admin-card-heading"><div><h2>{title}</h2>{description&&<p>{description}</p>}</div>{editor&&onClose&&<button type="button" className="admin-editor-back" disabled={busy} onClick={onClose}><ArrowLeft size={16} aria-hidden="true"/> Back to list</button>}</header>{editor&&feedback&&<Status type="error">{feedback}</Status>}{children}</section>}
 
 export default function AdminControl({initialTab='overview',onWorkflowPublished=()=>{},storageKeys=[],storageCounts={}}) {
+ configureTestVisibility(true);
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false);
  const [error,setError]=useState(''),[message,setMessage]=useState('');
  const [tab,setTab]=useState(()=>({'/admin/logins':'users','/admin/departments':'departments','/admin/roles':'roles','/admin/document-flows':'workflows','/admin/oversight':'audit'})[window.location.pathname]||initialTab);
+ useEffect(()=>{const onPop=()=>{const route={'/admin/logins':'users','/admin/departments':'departments','/admin/roles':'roles','/admin/document-flows':'workflows','/admin/oversight':'audit'};setTab(route[window.location.pathname]||'overview');};window.addEventListener('popstate',onPop);return()=>window.removeEventListener('popstate',onPop);},[]);
  const [dashboardTab,dashboardLabel]=ADMIN_DASHBOARD;
- const [expandedGroups,setExpandedGroups]=useState(()=>({team:true,documents:groupForTab(initialTab)==='documents',oversight:groupForTab(initialTab)==='oversight'}));
+ const [expandedGroups,setExpandedGroups]=useState(()=>{const current=({'/admin/logins':'users','/admin/departments':'departments','/admin/roles':'roles','/admin/document-flows':'workflows','/admin/oversight':'audit'})[window.location.pathname]||initialTab;return {team:true,documents:groupForTab(current)==='documents',oversight:groupForTab(current)==='oversight'};});
  const [filter,setFilter]=useState('');
  const [template,setTemplate]=useState(null),[selectedTemplate,setSelectedTemplate]=useState('');
  const [department,setDepartment]=useState(null),[role,setRole]=useState(null),[user,setUser]=useState(null);
@@ -65,7 +69,7 @@ export default function AdminControl({initialTab='overview',onWorkflowPublished=
  const [inspectedPage,setInspectedPage]=useState('');
  const editorOpen=Boolean(department||role||user||inviting);
  const navigateTab=(next)=>{
-  setTab(next);if(typeof window!=='undefined')window.history.replaceState({adminTab:next},'',({'users':'/admin/logins','departments':'/admin/departments','roles':'/admin/roles','workflows':'/admin/document-flows','audit':'/admin/oversight'})[next]||'/admin');setExpandedGroups(groups=>({...groups,[groupForTab(next)]:true}));
+  setTab(next);if(typeof window!=='undefined')window.history.pushState({adminTab:next},'',({'users':'/admin/logins','departments':'/admin/departments','roles':'/admin/roles','workflows':'/admin/document-flows','audit':'/admin/oversight'})[next]||'/admin');setExpandedGroups(groups=>({...groups,[groupForTab(next)]:true}));
   setDepartment(null);setRole(null);setUser(null);setInviting(false);
   setEmployeePassword({...blankPasswordFields});setShowEmployeePassword(false);
   setError('');setMessage('');setFilter('');setRoleGroup('All');setShowAllConnections(false);
@@ -202,6 +206,7 @@ export default function AdminControl({initialTab='overview',onWorkflowPublished=
   {data.users.filter(p=>p.active&&(data.user_roles||[]).some(ur=>ur.user_id===p.user_id&&data.roles.some(r=>r.id===ur.role_id&&r.code==='ADMIN'))).length>1&&
    <div className="admin-warning"><ShieldCheck size={19}/><span><b>Admin access review:</b> Several employees have full Administrator access. Check their roles before more departments begin using the ERP.</span><button type="button" onClick={()=>navigateTab('users')}>Review employees</button></div>}
 
+  {tab==='audit'&&<TestRecordGovernance/>}
   {tab==='overview'&&<>
    <section className="admin-overview-intro" aria-label="Getting started">
     <div>

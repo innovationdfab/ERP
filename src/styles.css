@@ -2076,3 +2076,8 @@ button{transition:background-color .15s ease,border-color .15s ease,color .15s e
   .dfab-login-card{padding:18px!important;border-radius:12px!important}
   .dfab-login-head h1{font-size:26px!important}
 }
+
+/* v2 sidebar filter — limited to the navigation column. */
+.sidebar-filter-label{display:flex;flex-direction:column;gap:5px;padding:8px 9px;color:inherit;font-size:11px;}
+.sidebar-filter-label input{width:100%;min-width:0;border:1px solid #b6c6d5;border-radius:7px;padding:8px;background:#fff;color:#18344c;font:inherit;font-size:12px;}
+.sidebar-filter-label input:focus-visible{outline:2px solid #258cd2;outline-offset:2px;}
