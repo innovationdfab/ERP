@@ -1,3 +1,4 @@
+import {documentInvoiceDueDate,canonicalInvoiceTerms} from './invoice-due-date.js';
 import {visibleDocuments} from './test-record-isolation.js';
 import {recoverInvoiceHeader} from './document-reconciliation.js';
 import {validateStockChange} from './imantra-stock.js';
@@ -10,7 +11,7 @@ import {documentAmounts,projectRow,canForward,paymentBalance,validateDocument,va
 import {detailsFromRow} from './reference-forms.js';
 let pendingOpen=null;
 export function takePendingOpen(module){if(pendingOpen?.module===module){const result=pendingOpen;pendingOpen=null;return result;}return null;}
-export function processDocuments(module,configs){
+export function processDocuments(module,configs,{includeHidden=false}={}){
  const saved=readStored(sideKey(module),{}),config=configs[module];
  const docs=Object.values(saved||{});
  const rows=readStored(rowKey(module),[]);
@@ -30,7 +31,7 @@ export function processDocuments(module,configs){
   docs.push({module,number:num,flow:invoiceHeader.category==='Labour Job'?'labour':'manufacturing',party:source.Customer||source.Vendor||source.Supplier||source.Prospect||'',date:isoDate(header.Date||source['PO Date']||source['Invoice Date']),series:invoiceHeader.series||schemas[module]?.series[0]||'',header,lines,charges:[],operations:[],status:String(source.Status||source['QC Status']||source.Stage||'DRAFT').toUpperCase(),assignment:{department:detail?.assignment?.department||'',user:header['Next Task Assigned to']||'',due:isoDate(header['Target Date'])||''},references:detail?.references||{},history:detail?.history||[],attachments:detail?.files||{},legacy:true,total:Number(String(source.Amount||source['Taxable Amount']||0).replace(/[^0-9.-]/g,''))||0,legacyRow:row});
  }
  const products=readStored('dfab-erp-products-v3',[]),productDetails=readStored('dfab-erp-products-details-v1',{});
- return visibleDocuments(module,docs).map(d=>({...d,lines:(d.lines||[]).map(line=>line.hsn?line:{...line,hsn:resolveLineHsn(line,products,productDetails)})})).map(d=>{if(d.module!=='Sales Invoice')return d;const header=recoverInvoiceHeader(d.header,readStored('dfab-invoice-details-v1',{})[d.number]?.form);return {...d,header,date:isoDate(d.date)||isoDate(header.Date)};}).map(d=>configs[module]?.workflowOverride?{...d,workflowNext:configs[module].workflowOverride.target_page,workflowGates:configs[module].workflowOverride.gate_statuses,workflowMap:configs[module].workflowOverride.field_map}:d);
+ return (includeHidden?docs:visibleDocuments(module,docs)).map(d=>({...d,lines:(d.lines||[]).map(line=>line.hsn?line:{...line,hsn:resolveLineHsn(line,products,productDetails)})})).map(d=>{if(d.module!=='Sales Invoice')return d;const header=recoverInvoiceHeader(d.header,readStored('dfab-invoice-details-v1',{})[d.number]?.form);return {...d,header,date:isoDate(d.date)||isoDate(header.Date)};}).map(d=>configs[module]?.workflowOverride?{...d,workflowNext:configs[module].workflowOverride.target_page,workflowGates:configs[module].workflowOverride.gate_statuses,workflowMap:configs[module].workflowOverride.field_map}:d);
 }
 export function freshDocument(module,flow='manufacturing'){
  return {module,flow,defaultCurrency:module==='Sales Invoice',number:'',date:todayISO(),series:schemas[module]?.series[0]||'',party:'',status:'DRAFT',header:module==='Sales Invoice'?{'Currency Type':'INR','Credit Days':'0','Due Date':todayISO()}:{},lines:[newLine()],charges:[],operations:[],assignment:{department:OWNERS[nextStages({module,flow})[0]]||'',user:'',due:''},inspection:{inspector:'',result:'Pending',accepted:'0',rejected:'0',remarks:''},attachments:{},references:{},history:[],adjustment:'0'};
@@ -42,7 +43,7 @@ function addDocument(changes,expected,snapshot,doc,configs){
  const key=sideKey(doc.module),rowsKey=rowKey(doc.module);
  setChange(changes,expected,snapshot,key,{...(snapshot[key]||{}),[doc.number]:doc});
  const rows=snapshot[rowsKey]||[],invoice=doc.module==='Sales Invoice',idx=rows.findIndex(r=>r[invoice?1:0]===doc.number),row=projectRow(doc,configs[doc.module]?.columns||[],idx>=0?idx:rows.length);
- if(!invoice)row.push({version:1,processVersion:1,header:{...doc.header,Date:doc.date},lines:doc.lines,files:doc.attachments,assignment:doc.assignment,references:doc.references,history:doc.history,processStatus:doc.status});
+ if(!invoice)row.push({version:1,processVersion:1,header:{...doc.header,Date:doc.date},lines:doc.lines,files:doc.attachments,assignment:doc.assignment,references:doc.references,history:doc.history,processStatus:doc.status,...(doc.is_test?{is_test:true}:{})});
  setChange(changes,expected,snapshot,rowsKey,idx>=0?rows.map((r,i)=>i===idx?row:r):[row,...rows]);
  if(invoice){
   const key='dfab-invoice-details-v1';
@@ -51,18 +52,18 @@ function addDocument(changes,expected,snapshot,doc,configs){
  }
 }
 export async function saveProcessDocument(input,configs,snapshot,action='save',extraDocs=[]){
- const doc=structuredClone(input);
+ const doc=canonicalInvoiceTerms(structuredClone(input));
  if(!doc.number&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
  // Commit the product-master HSN and UOM, not just a transient register projection.
  doc.lines=(doc.lines||[]).map(line=>fillProductLineDetails(line));
  if(doc.module==='Delivery Challan'&&!['DRAFT','REJECTED'].includes(doc.status)){
    // Source form and invoice creation must use the same persisted header value.
-   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(doc.header?.['Invoice Due Date']||''))||doc.header['Invoice Due Date']<doc.date)throw new Error('Invoice Due Date on or after the Challan date is required before approval.');
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(documentInvoiceDueDate(doc))||documentInvoiceDueDate(doc)<doc.date)throw new Error('Invoice Due Date on or after the Challan date is required before approval.');
  }
  const validation=validateDocument(doc,{draft:['DRAFT','REJECTED'].includes(doc.status)});if(validation)throw new Error(validation);
- const chainIssue=validateReleaseChain(doc,allProcessDocuments(configs));if(chainIssue)throw new Error(chainIssue);
- const fetchIssue=doc.status==='REJECTED'?'':validateFetchedDocument(doc,allProcessDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
+ const chainIssue=validateReleaseChain(doc,allTransactionDocuments(configs));if(chainIssue)throw new Error(chainIssue);
+ const fetchIssue=doc.status==='REJECTED'?'':validateFetchedDocument(doc,allTransactionDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
  doc.header={...doc.header,'Next Task Assigned to':doc.assignment?.user||'','Target Date':doc.assignment?.due||''};
  const needsNumber=!doc.number;
  if(needsNumber)doc.number='__ERP_PENDING_NUMBER__';
@@ -95,60 +96,71 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
  }
  await commitProcessChanges(changes,expected,action);return doc;
 }
+const openWorkOrder=doc=>doc?.module==='Work Order'&&!['REJECTED','COMPLETED','CLOSED','CANCELLED','TERMINATED','DELIVERED'].includes(String(doc.status||'').toUpperCase());
 export function findExistingJobWorkOrder(source,documents){
- const all=documents||[];
- const trail=new Set();let ancestor=source,tracedSalesOrder='';
- // Prefer the actual upstream Work Order over a different order for the same SO.
- for(let i=0;i<24&&ancestor;i++){
-  if(ancestor.module==='Work Order'&&ancestor.number)return [ancestor];
-  if(ancestor.module==='Sales Orders'&&ancestor.number)tracedSalesOrder=ancestor.number;
-  const key=`${ancestor.module}:${ancestor.number}`;
-  if(trail.has(key))break;trail.add(key);
+ const all=documents||[],trail=new Set();let ancestor=source,tracedSalesOrder='',salesLineIds=new Set();
+ for(let i=0;i<64&&ancestor;i++){
+  if(openWorkOrder(ancestor)&&ancestor.number)return [ancestor];
+  if(ancestor.module==='Sales Orders'&&ancestor.number){tracedSalesOrder=ancestor.number;break;}
+  if(ancestor.source?.module==='Sales Orders'){
+   tracedSalesOrder=ancestor.source.number;
+   salesLineIds=new Set(Object.keys(ancestor.fetch?.indentSourceQuantities||{}));
+   if(!salesLineIds.size)for(const line of ancestor.lines||[])if(line.sourceLineId)salesLineIds.add(line.sourceLineId);
+  }
+  const key=`${ancestor.module}:${ancestor.number}`;if(trail.has(key))break;trail.add(key);
   ancestor=all.find(d=>d.module===ancestor.source?.module&&d.number===ancestor.source?.number);
  }
  const referencedWorkOrder=source.references?.['Work Order']||source.header?.['Work Order No.']||source.header?.['WO No'];
- const direct=all.find(d=>d.module==='Work Order'&&d.status!=='REJECTED'&&d.number===referencedWorkOrder);
+ const direct=all.find(d=>openWorkOrder(d)&&d.number===referencedWorkOrder);
  if(direct)return [direct];
- const reference=source.references?.['Sales Orders']||
+ const reference=tracedSalesOrder||source.references?.['Sales Orders']||
   (source.root?.module==='Sales Orders'?source.root.number:'')||
-  (source.source?.module==='Sales Orders'?source.source.number:'')||tracedSalesOrder;
+  (source.source?.module==='Sales Orders'?source.source.number:'');
  if(!reference)return [];
- return all.filter(wo=>wo.module==='Work Order'&&wo.status!=='REJECTED'&&(
-  wo.references?.['Sales Orders']===reference||
-  (wo.source?.module==='Sales Orders'&&wo.source.number===reference)||
-  (wo.root?.module==='Sales Orders'&&wo.root.number===reference)
- ));
+ const candidates=all.filter(wo=>openWorkOrder(wo)&&(wo.references?.['Sales Orders']===reference||
+  (wo.source?.module==='Sales Orders'&&wo.source.number===reference)||(wo.root?.module==='Sales Orders'&&wo.root.number===reference)));
+ if(!salesLineIds.size)return candidates;
+ return candidates.filter(wo=>{
+  const ids=(wo.lines||[]).map(line=>line.sourceLineId).filter(Boolean);
+  return !ids.length||ids.some(id=>salesLineIds.has(id));
+ });
+}
+/** Save only the QC link, preserving all original work-order commercial and production fields. */
+export async function linkWorkOrderQc(workOrder,qc,configs){
+ const snapshot=snapshotForEdit(),original=snapshot[sideKey('Work Order')]?.[workOrder.number];
+ if(!original)throw new Error('Open and reconcile the original Work Order before linking QC.');
+ const qcKey=`${qc.module} · ${qc.number}`;
+ if(original.references?.[qc.module]===qc.number&&original.header?.['Linked QC Reference']===qcKey)return original;
+ const at=new Date().toISOString();
+ const linked={...original,header:{...original.header,'Linked QC Reference':qcKey},references:{...original.references,[qc.module]:qc.number},updatedAt:at,history:[...(original.history||[]),{action:'link-qc',status:original.status,at}]};
+ const changes={},expected={};addDocument(changes,expected,snapshot,linked,configs);
+ for(const key of [sideKey(qc.module),rowKey(qc.module)])setChange(changes,expected,snapshot,key,snapshot[key]??null);
+ await commitProcessChanges(changes,expected,'save');return linked;
 }
 export async function forwardProcessDocument(doc,target,configs){
  const issue=canForward(doc,target);if(issue)throw new Error(issue);
  if(target==='Work Order'&&['Inward QC','Outward QC','Inward Quality'].includes(doc.module)){
-  const existingJob=findExistingJobWorkOrder(doc,allProcessDocuments(configs));
+  const existingJob=findExistingJobWorkOrder(doc,allTransactionDocuments(configs));
   if(existingJob.length>1)throw new Error(`Several Work Orders already exist for this Sales Order: ${existingJob.map(d=>d.number).join(', ')}. Choose the correct existing order.`);
   if(existingJob.length===1){
     const workOrder=existingJob[0];
-    // Persist the QC trace on the original job without generating a new number.
-    // Only add a reference when the current approved QC is not already linked.
-    const qcKey=`${doc.module} · ${doc.number}`;
-    if(workOrder.header?.['Linked QC Reference']!==qcKey){
-      const snapshot=snapshotForEdit();
-      const linked={...workOrder,header:{...workOrder.header,'Linked QC Reference':qcKey},references:{...workOrder.references,[doc.module]:doc.number}};
-      await saveProcessDocument(linked,configs,snapshot,'save');
-    }
-    pendingOpen={module:'Work Order',number:workOrder.number};return workOrder;
+    const linked=await linkWorkOrderQc(workOrder,doc,configs);
+    pendingOpen={module:'Work Order',number:workOrder.number};return linked;
   }
  }
 
- const all=processDocuments(target,configs),existing=all.find(d=>d.source?.module===doc.module&&d.source?.number===doc.number);
+ const all=processDocuments(target,configs,{includeHidden:true}),existing=all.find(d=>d.status!=='REJECTED'&&d.source?.module===doc.module&&d.source?.number===doc.number);
  if(existing){pendingOpen={module:target,number:existing.number,edit:true};return existing;}
- const documents=allProcessDocuments(configs),available=fetchAvailability(doc,target,documents);
+ const documents=allTransactionDocuments(configs),available=fetchAvailability(doc,target,documents);
  const selected=Object.fromEntries(available.filter(a=>a.pending>0).map(a=>[a.line.id,String(a.pending)]));
  if(!Object.keys(selected).length)throw new Error('All source items have already been assigned to this stage.');
- const targetDoc=applyFetch(freshDocument(target,doc.flow),doc,selected,documents);if(doc.is_test)targetDoc.is_test=true;
+ const targetDoc=canonicalInvoiceTerms(applyFetch(freshDocument(target,doc.flow),doc,selected,documents));if(doc.is_test)targetDoc.is_test=true;
  if(target==='Sales Invoice'){
-   const due=doc.module==='Delivery Challan'?doc.header?.['Invoice Due Date']:targetDoc.header?.['Due Date'];
+   const due=doc.module==='Delivery Challan'?documentInvoiceDueDate(doc):targetDoc.header?.['Due Date'];
    if(doc.module==='Delivery Challan'&&!/^\d{4}-\d{2}-\d{2}$/.test(String(due||'')))throw new Error('Set and save Invoice Due Date on the Delivery Challan before continuing to Sales Invoice.');
    targetDoc.header={...targetDoc.header,'Due Date':due||targetDoc.header?.['Due Date']};
    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(targetDoc.header['Due Date']||'')))throw new Error('Invoice Due Date is missing. Open the source document and save the date first.');
+   if(targetDoc.lines.some(line=>!String(line.hsn||'').trim())){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
  }
  if(target==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.module)){
   pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;
@@ -159,11 +171,13 @@ export async function forwardProcessDocument(doc,target,configs){
  for(const key of [sideKey(doc.module),rowKey(doc.module)])setChange(changes,expected,snapshot,key,snapshot[key]??null);
  addDocument(changes,expected,snapshot,targetDoc,configs);
  const linksKey='dfab-workflow-links-v1',links=snapshot[linksKey]||[];
- if(links.some(l=>l.from===doc.module&&l.reference===doc.number&&l.to===target))throw new Error('A linked document already exists. Refresh the register.');
+ if(links.some(l=>l.from===doc.module&&l.reference===doc.number&&l.to===target&&snapshot[sideKey(target)]?.[l.created]?.status!=='REJECTED'))throw new Error('A linked document already exists. Open Reservations to review or clean the saved link.');
  setChange(changes,expected,snapshot,linksKey,[...links,{from:doc.module,reference:doc.number,to:target,created:targetDoc.number,at:new Date().toISOString()}]);
  const number=await commitNumberedProcess(changes,expected,target,schemas[target]?.code||'DOC',financialYear(todayISO()),'handoff');targetDoc.number=number;pendingOpen={module:target,number,edit:true};return targetDoc;
 }
 export function allProcessDocuments(configs){return Object.keys(schemas).flatMap(name=>processDocuments(name,configs));}
+/** Integrity checks must include hidden QA and archived records, not just displayed rows. */
+export function allTransactionDocuments(configs){return Object.keys(schemas).flatMap(name=>processDocuments(name,configs,{includeHidden:true}));}
 export function paymentsFor(invoice,module){
  const current=[...(readStored(`dfab-process-payments-${module}`,[])||[]),...(readStored('dfab-process-payments',[])||[])].filter(p=>p.invoice===invoice&&p.module===module),known=new Set(current.map(p=>p.id));
  const key=module!=='Sales Invoice'?'dfab-erp-Vendor Payments':'dfab-erp-Customer Payments';
@@ -214,4 +228,16 @@ export function rawDownstreamDrafts(source,snapshot=snapshotForEdit()){
   }
  }
  return result;
+}
+
+/** Reject only an unprocessed saved draft; never change posted quantities or original lines. */
+export async function releaseDraftReservation(child,configs){
+ const snapshot=snapshotForEdit(),original=snapshot[sideKey(child.module)]?.[child.number];
+ if(!original||!['DRAFT','APPROVAL PENDING'].includes(original.status))throw new Error('Only a saved, unprocessed draft reservation can be released.');
+ const downstream=Object.entries(snapshot).some(([key,value])=>key.startsWith('dfab-process-')&&value&&!Array.isArray(value)&&typeof value==='object'&&Object.values(value).some(d=>d?.source?.module===child.module&&d.source?.number===child.number&&d.status!=='REJECTED'));
+ if(downstream)throw new Error('This draft has downstream documents. Resolve those records before releasing its reservation.');
+ const at=new Date().toISOString(),rejected={...original,status:'REJECTED',updatedAt:at,history:[...(original.history||[]),{action:'reject',status:'REJECTED',at}]};
+ const changes={},expected={};addDocument(changes,expected,snapshot,rejected,configs);
+ const key='dfab-workflow-links-v1';setChange(changes,expected,snapshot,key,(snapshot[key]||[]).filter(l=>!(l.to===child.module&&l.created===child.number)));
+ await commitProcessChanges(changes,expected,'reject');return rejected;
 }

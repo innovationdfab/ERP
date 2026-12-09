@@ -1,4 +1,5 @@
-import {readStored} from './erp-utils.js';
+import {documentInvoiceDueDate} from './invoice-due-date.js';
+import {readStored,todayISO} from './erp-utils.js';
 import {explodePurchaseIndent} from './purchase-indent-bom.js';
 import {schemas,nextStages,OWNERS} from './process-schema.js';
 import {imantraReferenceSource} from './imantra-integration.js';
@@ -54,11 +55,15 @@ export function invoiceLineScope(doc,line,documents){
  }
  return null;
 }
+export function reservedSourceQuantity(child,line){
+ if(child.module==='Purchase Indents'&&child.fetch?.indentMaterialMode&&child.fetch?.indentSourceQuantities)return Number(child.fetch.indentSourceQuantities[line.id]||0);
+ return (child.lines||[]).filter(l=>l.sourceLineId===line.id||(!l.sourceLineId&&l.id===line.id)).reduce((n,l)=>n+Number(l.quantity||0),0);
+}
 export function fetchAvailability(source,target,documents,currentNumber=''){
  const candidates=documents.filter(d=>d.module===target&&d.number!==currentNumber&&active(d));
  const children=candidates.filter(d=>sameSource(d,source));
  return source.lines.map(line=>{
-  const direct=children.reduce((sum,d)=>sum+(d.lines||[]).filter(l=>(l.sourceLineId===line.id||l.id===line.id)).reduce((n,l)=>n+Number(l.quantity||0),0),0);
+  const direct=children.reduce((sum,d)=>sum+reservedSourceQuantity(d,line),0);
   let pending=Math.max(0,Number(line.quantity)-direct);
   if(target==='Sales Invoice'){
    const scope=invoiceLineScope(source,line,documents);
@@ -68,7 +73,7 @@ export function fetchAvailability(source,target,documents,currentNumber=''){
     pending=Math.max(0,Math.min(pending,scope.quantity-used));
    }
   }
-  return {line,quantity:Number(line.quantity),picked:Math.max(direct,Number(line.quantity)-pending),reserved:Math.max(direct,Number(line.quantity)-pending),consumed:children.filter(d=>!['DRAFT','APPROVAL PENDING'].includes(d.status)).reduce((sum,d)=>sum+(d.lines||[]).filter(l=>l.sourceLineId===line.id||l.id===line.id).reduce((n,l)=>n+Number(l.quantity||0),0),0),pending};
+  return {line,quantity:Number(line.quantity),picked:Math.max(direct,Number(line.quantity)-pending),reserved:Math.max(direct,Number(line.quantity)-pending),consumed:children.filter(d=>!['DRAFT','APPROVAL PENDING'].includes(d.status)).reduce((sum,d)=>sum+reservedSourceQuantity(d,line),0),pending};
  });
 }
 const aliasGroups=[
@@ -91,26 +96,41 @@ const references={
 };
 // Preserve a manually entered HSN, otherwise inherit the classification from
 // the existing product master. Never guess a tax classification.
+const masterText=value=>String(value??'').trim().toLowerCase();
+export function findLineProduct(line,products){
+ const rows=(products||[]).filter(Array.isArray);
+ const code=masterText(line.code),description=masterText(line.description);
+ const exact=code&&rows.find(row=>masterText(row[0])===code);
+ if(exact)return exact;
+ const matches=rows.filter(row=>description&&masterText(row[1])===description);
+ return matches.length===1?matches[0]:undefined;
+}
+function productDetails(master,detailsByCode){
+ const raw=master?detailsByCode?.[master[0]]||Object.entries(detailsByCode||{}).find(([code])=>masterText(code)===masterText(master[0]))?.[1]||{}:{};
+ return {...raw,...raw.form};
+}
 export function resolveLineHsn(line,products,detailsByCode){
- if(String(line.hsn||'').trim())return String(line.hsn).trim();
- const master=(products||[]).find(r=>Array.isArray(r)&&(String(r[0]||'').trim().toLowerCase()===String(line.code||'').trim().toLowerCase()||String(r[1]||'').trim().toLowerCase()===String(line.description||'').trim().toLowerCase()));
- if(!master)return '';
- const details=detailsByCode?.[master[0]]||{};
- return String(details.hsn||details.hsnCode||details['HSN Code']||'').trim();
+ if(String(line.hsn||'').trim()&&String(line.hsn).trim()!=='-')return String(line.hsn).trim();
+ const master=findLineProduct(line,products),details=productDetails(master,detailsByCode);
+ const hsn=String(details.hsn||details.hsnCode||details['HSN Code']||'').trim();
+ return hsn==='-'?'':hsn;
 }
 export function sourceLineHsn(line){
  return resolveLineHsn(line,readStored('dfab-erp-products-v3',[]),readStored('dfab-erp-products-details-v1',{}));
 }
-/** Fill missing ERP product classifications without overriding user-entered tax rates. */
+/** Preserve recorded commercial values; only new selection or missing fields get defaults. */
 export function fillProductLineDetails(line,products=readStored('dfab-erp-products-v3',[]),detailsByCode=readStored('dfab-erp-products-details-v1',{})){
- const master=(products||[]).find(row=>Array.isArray(row)&&(
-   String(row[0]||'').trim().toLowerCase()===String(line.code||'').trim().toLowerCase()||
-   String(row[1]||'').trim().toLowerCase()===String(line.description||'').trim().toLowerCase()));
- const details=master?detailsByCode?.[master[0]]||{}:{};
+ const master=findLineProduct(line,products),details=productDetails(master,detailsByCode);
  const tax=Number(details.gst);
  const noTaxFields=['cgst','sgst','igst'].every(k=>line[k]===undefined||line[k]===null||line[k]==='');
- return {...line,hsn:resolveLineHsn(line,products,detailsByCode),uom:line.uom||master?.[4]||'',
-   ...(noTaxFields&&details.gst!==undefined&&Number.isFinite(tax)&&tax>=0?{cgst:String(tax/2),sgst:String(tax/2),igst:'0'}:{})};
+ return {...line,hsn:resolveLineHsn(line,products,detailsByCode),uom:line.uom||master?.[4]||details.uom||'',
+   ...(noTaxFields&&details.gst!==undefined&&Number.isFinite(tax)&&tax>=0&&tax<=100?{cgst:String(tax/2),sgst:String(tax/2),igst:'0'}:{})};
+}
+export function selectProductLine(line,value,products=readStored('dfab-erp-products-v3',[]),detailsByCode=readStored('dfab-erp-products-details-v1',{})){
+ const row=findLineProduct({code:value,description:value},products);
+ if(!row)return {...line,code:value,hsn:''};
+ const detail=productDetails(row,detailsByCode);
+ return fillProductLineDetails({...line,code:row[0],description:row[1]||'',uom:row[4]||'',group:row[3]||'',type:row[2]||'',hsn:'',rate:detail.sellingPrice||line.rate,drawing:detail.drawingNo||'',revision:detail.drawingRevision||'',cgst:detail.gst!==undefined?'':String(Number(line.cgst||0)),sgst:detail.gst!==undefined?'':String(Number(line.sgst||0)),igst:detail.gst!==undefined?'':String(Number(line.igst||0))},products,detailsByCode);
 }
 export function datePlusDays(date,days=30){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return '';
@@ -199,22 +219,23 @@ export function applyFetch(target,source,selection,documents){
  if(target.module==='Purchase Indents'&&['Sales Orders','Work Order'].includes(source.module)){
   const exploded=explodePurchaseIndent(lines,readStored('dfab-erp-production-bom-v2',[]),readStored('dfab-erp-bom-details-v1',{}),readStored('dfab-erp-products-v3',[]));
   // An unlinked finished part must never be sent to purchasing as raw material.
-  result.lines=[...exploded.lines,...exploded.unmatched.map(finished=>({...lines[0],id:crypto.randomUUID(),code:'',description:'',quantity:'1',sourceLineId:undefined,rootLineId:undefined,rate:'0',cgst:'0',sgst:'0',igst:'0',remarks:`Add raw material for ${finished.code||finished.description}`}))];
-  result.fetch={...result.fetch,indentMaterialMode:'bom-or-manual',bomMissing:exploded.unmatched.map(row=>row.code||row.description)};
+  result.lines=[...exploded.lines,...exploded.unmatched.map(finished=>({...lines[0],id:crypto.randomUUID(),code:'',description:'',quantity:'1',uom:'',hsn:'',group:'',type:'',drawing:'',revision:'',sourceLineId:undefined,rootLineId:undefined,rate:'0',cgst:'0',sgst:'0',igst:'0',remarks:`Add raw material for ${finished.code||finished.description}`}))];
+  result.fetch={...result.fetch,indentMaterialMode:'bom-or-manual',indentSourceQuantities:Object.fromEntries(lines.map(line=>[line.sourceLineId,Number(line.quantity)])),bomMissing:exploded.unmatched.map(row=>row.code||row.description)};
   result.header={...result.header,'Indent Remarks':exploded.unmatched.length?`No approved BOM for: ${exploded.unmatched.map(row=>row.code||row.description).join(', ')}. Add the missing raw-material lines manually before submitting. Contract finished items must not be ordered as materials.`:'Raw materials expanded from approved production BOM.'};
  }
  // Inherit product HSN only where the source did not already supply it.
  result.lines=result.lines.map(line=>fillProductLineDetails(line));
  if(target.module==='Sales Invoice'){
-  const hasDefaultDue=!target.number&&target.header?.['Due Date']===target.date&&String(target.header?.['Credit Days'])==='0';
+  const hasDefaultDue=!target.number&&[target.date,todayISO()].includes(target.header?.['Due Date'])&&String(target.header?.['Credit Days'])==='0';
   const rawCredit=result.header['Credit Days'];
   const credit=Number(rawCredit);
   const days=hasDefaultDue?30:Number.isInteger(credit)&&credit>=0&&credit<=3650&&String(rawCredit??'').trim()!==''?credit:30;
-  const provided=source.header?.['Invoice Due Date'];
-  if(hasDefaultDue||!result.header['Due Date']){
-   const useProvided=/^\d{4}-\d{2}-\d{2}$/.test(String(provided||''))&&provided>=result.date;
+  const provided=source.module==='Delivery Challan'?documentInvoiceDueDate(source):'';
+  if(source.module==='Delivery Challan'&&!target.number&&!provided){result.header={...result.header,'Due Date':''};}
+  else if(hasDefaultDue||!result.header['Due Date']||(!target.number&&provided)){
+   const useProvided=/^\d{4}-\d{2}-\d{2}$/.test(String(provided||''));
    const due=useProvided?provided:datePlusDays(result.date,days);
-   const resultingDays=useProvided?Math.round((Date.parse(`${due}T12:00:00Z`)-Date.parse(`${result.date}T12:00:00Z`))/86400000):days;
+   const resultingDays=useProvided?Math.max(0,Math.round((Date.parse(`${due}T12:00:00Z`)-Date.parse(`${result.date}T12:00:00Z`))/86400000)):days;
    result.header={...result.header,'Credit Days':String(resultingDays),'Due Date':due};
   }
  }
@@ -222,7 +243,6 @@ export function applyFetch(target,source,selection,documents){
  return result;
 }
 export function validateFetchedDocument(doc,documents){
- if(!doc.fetch)return '';
  if(doc.module==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.source?.module)){
   const source=documents.find(d=>sameSource(doc,d));
   if(source){
@@ -234,14 +254,19 @@ export function validateFetchedDocument(doc,documents){
    if(invalid)return `Purchase Indent contains finished item ${invalid.code||invalid.description}. Re-fetch from the source to explode its approved BOM, or enter raw-material lines manually.`;
   }
  }
- if(doc.module==='Purchase Indents'&&doc.fetch.indentMaterialMode){
+ if(doc.module==='Purchase Indents'&&doc.fetch?.indentMaterialMode){
   const source=documents.find(d=>sameSource(doc,d));
   const issue=fetchSourceIssue(source,doc.module);if(issue)return issue;
-  if(doc.lines.some(line=>!String(line.code||line.description||'').trim()))return 'Enter raw-material lines; do not indent the finished Sales Order item.';
+  if(!doc.lines.length||doc.lines.some(line=>!String(line.code||line.description||'').trim()))return 'Enter raw-material lines; do not indent the finished Sales Order item.';
   const products=readStored('dfab-erp-products-v3',[]);
   for(const line of doc.lines){const product=products.find(p=>Array.isArray(p)&&(String(p[0]).toLowerCase()===String(line.code||'').toLowerCase()||String(p[1]).toLowerCase()===String(line.description||'').toLowerCase()));if(product&&/FINISHED GOOD/i.test(String(product[2]||'')))return `Indent line ${line.code||line.description} is a finished product. Select raw material.`;}
+  const available=fetchAvailability(source,doc.module,documents,doc.number);
+  const quantities=doc.fetch.indentSourceQuantities;
+  if(!quantities||!Object.keys(quantities).length)return 'Re-fetch this indent to establish its source quantity before saving.';
+  for(const [id,qty] of Object.entries(quantities)){const item=available.find(a=>a.line.id===id);if(!item||!Number.isFinite(Number(qty))||Number(qty)<=0||Number(qty)>item.pending+0.000001)return 'Indent source quantity is no longer available. Re-fetch the source.';}
   return '';
  }
+ if(!doc.fetch)return '';
  const source=documents.find(d=>sameSource(doc,d));
  const issue=fetchSourceIssue(source,doc.module);if(issue)return issue;
  const availability=fetchAvailability(source,doc.module,documents,doc.number);

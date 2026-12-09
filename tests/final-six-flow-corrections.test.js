@@ -6,11 +6,13 @@ import {freshDocument,findExistingJobWorkOrder,orphanedSourceLinks,rawDownstream
 import {explodePurchaseIndent} from '../src/purchase-indent-bom.js';
 const text=file=>readFileSync(new URL('../'+file,import.meta.url),'utf8');
 const product=(id,code='CASING',description='Turbine Casing')=>({id,code,description,quantity:'2',rate:'200',uom:'NOS',cgst:'0',sgst:'0',igst:'0',hsn:''});
-test('new invoice handoff gets date plus 30 days when the default due date was untouched',()=>{
+test('direct sales-order invoice defaults to 30 days; a challan missing its saved due date must not invent one',()=>{
  const line=product('p1');
  const dc={module:'Delivery Challan',number:'DC/26/1',date:'2026-12-08',party:'Vendor',status:'RELEASED',flow:'manufacturing',lines:[line],header:{},references:{}};
  const invoice=freshDocument('Sales Invoice');invoice.date='2026-12-08';
- const result=applyFetch(invoice,dc,{p1:'2'},[dc]);
+ const direct={...dc,module:'Sales Orders',number:'SO/26/1'};
+ const result=applyFetch(invoice,direct,{p1:'2'},[direct]);
+ assert.equal(applyFetch(invoice,dc,{p1:'2'},[dc]).header['Due Date'],'');
  assert.equal(result.header['Due Date'],'2027-01-07');
  assert.equal(result.header['Credit Days'],'30');
 });

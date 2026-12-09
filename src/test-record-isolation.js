@@ -33,13 +33,13 @@ export function isConfirmedQaRecord(storageKey,record){
  const row=record?.legacyRow||record;
  const ref=record?.number??(Array.isArray(row)?row[storageKey==='dfab-erp-sales-invoices-v2'?1:0]:row?.code);
  if(confirmedQaReferences.has(normalize(ref).toUpperCase()))return true;
- if(MASTER_KEYS.has(storageKey)&&Array.isArray(row)){
-  const name=normalize(row[1]).toUpperCase();
-  return name==='QA TEST CUSTOMER - DO NOT PROCESS'||name==='QA TEST VENDOR - DO NOT ORDER';
- }
+ const qa=value=>['QA TEST CUSTOMER - DO NOT PROCESS','QA TEST VENDOR - DO NOT ORDER'].includes(normalize(value).toUpperCase());
+ if(Array.isArray(row)&&(MASTER_KEYS.has(storageKey)||DOCUMENT_KEYS.has(storageKey)))return row.some(qa)||qa(row.at(-1)?.header?.Customer)||qa(row.at(-1)?.header?.Vendor);
+ if(qa(record?.party)||['Customer','Vendor','Supplier','Prospect'].some(field=>qa(record?.header?.[field])))return true;
  return false;
 }
 const metadata=()=>flags;
+const rowMetadataTest=record=>Array.isArray(record)&&Boolean(record.at(-1)?.is_test);
 export function testRecordId(storageKey,record){
   const row=record?.legacyRow||record;
   const number=record?.number??(Array.isArray(row)?row[storageKey==='dfab-erp-sales-invoices-v2'?1:0]:row?.id??row?.code);
@@ -47,10 +47,12 @@ export function testRecordId(storageKey,record){
 }
 export function testRecordStatus(storageKey,record){
   const key=testRecordId(storageKey,record);
-  const otherKey=storageKey.startsWith('dfab-process-')?`dfab-erp-${storageKey.slice('dfab-process-'.length)}`:storageKey.startsWith('dfab-erp-')?`dfab-process-${storageKey.slice('dfab-erp-'.length)}`:'';
+  const otherKey=storageKey==='dfab-process-Sales Invoice'?'dfab-erp-sales-invoices-v2':storageKey==='dfab-erp-sales-invoices-v2'?'dfab-process-Sales Invoice':storageKey.startsWith('dfab-process-')?`dfab-erp-${storageKey.slice('dfab-process-'.length)}`:storageKey.startsWith('dfab-erp-')?`dfab-process-${storageKey.slice('dfab-erp-'.length)}`:'';
   const alias=otherKey?metadata()[testRecordId(otherKey,record)]||{}:{};
   const stored=metadata()[key]||{};
-  return {id:key,is_test:Boolean(stored.is_test??alias.is_test??(record?.is_test||isConfirmedQaRecord(storageKey,record))),archived:Boolean(stored.archived??alias.archived??record?.archived)};
+  const reference=key.slice(key.indexOf('::')+2);
+  const sidecar=otherKey.startsWith('dfab-process-')?readCloudValue(otherKey,{})?.[reference]:null;
+  return {id:key,is_test:Boolean(stored.is_test??alias.is_test??(record?.is_test||sidecar?.is_test||rowMetadataTest(record)||isConfirmedQaRecord(storageKey,record)||isConfirmedQaRecord(otherKey,sidecar))),archived:Boolean(stored.archived??alias.archived??record?.archived??sidecar?.archived)};
 }
 export function includeTestRecords(){return adminCanInclude&&includeTests;}
 export async function loadTestRecordFlags(accessToken){
@@ -67,12 +69,15 @@ export function configureTestVisibility(isAdmin){
 export function setIncludeTestRecords(visible){
   if(visible&&!adminCanInclude)throw new Error('Administrator access required.');
   includeTests=Boolean(visible);
-  if(typeof window!=='undefined')window.dispatchEvent(new Event('erp-test-visibility-change'));
+  if(typeof window!=='undefined'){window.dispatchEvent(new Event('erp-test-visibility-change'));window.dispatchEvent(new Event('erp-cloud-change'));}
 }
 export function isVisibleRecord(storageKey,record){
   const {is_test,archived}=testRecordStatus(storageKey,record);
   if(archived||is_test&&!includeTestRecords())return false;
-  if(!MASTER_KEYS.has(storageKey)&&isTestParty(record?.party||record?.header?.Customer||record?.header?.Vendor))return false;
+  if(!MASTER_KEYS.has(storageKey)){
+    const values=Array.isArray(record)?record.filter(v=>typeof v==='string'):[record?.party,...['Customer','Vendor','Supplier','Prospect'].map(k=>record?.header?.[k])];
+    if(values.some(isTestParty))return false;
+  }
   return true;
 }
 export function visibleRows(storageKey,rows){
@@ -81,19 +86,19 @@ export function visibleRows(storageKey,rows){
 }
 export function visibleDocuments(module,docs){return visibleRows(`dfab-process-${module}`,docs);}
 export function visiblePartyOptions(storageKey,rows){return visibleRows(storageKey,rows);}
+let partyCache=null;
+function hiddenPartyValues(){
+ const lists=[...MASTER_KEYS].map(key=>readCloudValue(key,[]));
+ const include=includeTestRecords();
+ if(partyCache&&partyCache.flags===flags&&partyCache.include===include&&lists.every((list,i)=>list===partyCache.lists[i]))return partyCache.values;
+ const values=new Set();
+ if(!include){values.add('qa test customer - do not process');values.add('qa test vendor - do not order');}
+ [...MASTER_KEYS].forEach((key,i)=>{for(const row of lists[i]||[]){if(!Array.isArray(row))continue;const flag=testRecordStatus(key,row);if(flag.archived||flag.is_test&&!include){for(const v of [row[0],row[1]])if(v)values.add(normalize(v).toLowerCase());}}});
+ partyCache={flags,include,lists,values};return values;
+}
 export function isTestParty(name){
-  const needle=normalize(name).toLowerCase();
-  if(!needle)return false;
-  if(needle==='qa test customer - do not process'||needle==='qa test vendor - do not order')return !includeTestRecords();
-  for(const key of MASTER_KEYS){
-    const rows=readCloudValue(key,[]);
-    if(!Array.isArray(rows))continue;
-    for(const row of rows){
-      if(!Array.isArray(row))continue;
-      if([row[0],row[1]].some(value=>normalize(value).toLowerCase()===needle)&&!isVisibleRecord(key,row))return true;
-    }
-  }
-  return false;
+ const needle=normalize(name).toLowerCase();
+ return Boolean(needle&&hiddenPartyValues().has(needle));
 }
 /** No automatic classification by name: a human must confirm every test flag. */
 export function testRecordInventory(snapshot=exportCloudSnapshot()){
@@ -137,7 +142,7 @@ export function isVisibleSearchHit(hit){
   const reference=normalize(hit?.reference),page=normalize(hit?.page),type=normalize(hit?.type).toLowerCase();
   if(!reference)return false;
   const keys=type==='parties'?[`dfab-erp-${page.toLowerCase()}-v2`]:type==='products'?['dfab-erp-products-v3']:[`dfab-process-${page}`,`dfab-erp-${page}`,page==='Sales Invoice'?'dfab-erp-sales-invoices-v2':''];
-  return keys.every(key=>!key||isVisibleRecord(key,{number:reference}));
+  return keys.every(key=>{if(!key)return true;const data=readCloudValue(key,null);const record=Array.isArray(data)?data.find(row=>String(row?.[key==='dfab-erp-sales-invoices-v2'?1:0]||'')===reference):data?.[reference];return isVisibleRecord(key,record||{number:reference});});
 }
 /** For persisted report projections that contain record numbers/party names. */
 export function visibleReportRows(rows){
@@ -159,6 +164,13 @@ export function visibleReportRows(rows){
         if(row[1])hidden.add(String(row[1]).toLowerCase());
       }
     }
+  }
+  for(const value of hiddenPartyValues())hidden.add(value);
+  for(const [key,collection] of Object.entries(exportCloudSnapshot())){
+    if(!DOCUMENT_KEYS.has(key)&&!key.startsWith('dfab-process-'))continue;
+    if(!collection||key.startsWith('dfab-process-payments'))continue;
+    const items=Array.isArray(collection)?collection:Object.values(collection);
+    for(const item of items)if(!isVisibleRecord(key,item)){const ref=testRecordId(key,item).split('::').slice(1).join('::');if(ref)hidden.add(ref.toLowerCase());}
   }
   return Array.isArray(rows)?rows.filter(row=>!Array.isArray(row)||!row.some(value=>hidden.has(normalize(value).toLowerCase()))):[];
 }

@@ -1,0 +1,47 @@
+# DFAB OneERP — seven scoped fixes, 2026-12-09
+
+## Baseline and preservation
+Based on `DFAB-OneERP-Strict-Remaining-Fixes-2026-12-08.zip`, not a fresh ERP implementation. No route configuration, print layout, admin page, CSS, numbering configuration, package manifest, lockfile, existing SQL file or unrelated module file was changed. No existing files were removed. No live data was changed. All original files outside the changed-file list below match the baseline bytes.
+
+## Issue-by-issue changes
+
+1. **Invoice due date** — process documents store `header['Due Date']` for both Delivery Challan and Sales Invoice; the legacy DC label is read only when the canonical key is absent. `canonicalInvoiceTerms` normalizes valid dates before save; clearing the canonical value cannot restore a legacy date. The challan field writes the canonical key and release/approval validation requires a valid date. New invoice handoffs and direct Fetch copy the saved DC date rather than silently substituting a new one. An already-approved historical DC with missing terms must be reconciled; no historical terms are invented. The SQL migration updates the installed invoice-terms trigger to cover DC and invoice status transitions. Tested canonical/legacy/cleared/invalid date handling, Fetch and inherited quantities/totals. DC/26-27/00002 was not released or invoiced in a live database.
+2. **HSN** — code-first, case-insensitive product-master lookup (unique description fallback) reads nested and flat master details. New product selections populate HSN, UOM and tax defaults; Fetch and save fill missing fields without overwriting agreed rates or explicit HSN. Missing HSN identifies the product and remains editable; invoice validation still blocks blank HSN. Tested nested master details, blank and manual HSN, UOM and tax defaults. Existing source identity rules still apply, and live master data was not accessible.
+3. **Purchase Indent** — the existing approved-BOM explosion and scrap calculation are preserved. Source finished-order quantity is recorded separately in the indent Fetch allocation metadata; raw-material quantity is not treated as finished-order quantity. Missing BOM opens an unsaved manual raw-material draft with a visible explanation and no copied finished-product code/HSN/UOM. The migration introduces a narrow server validation branch for SO/WO-sourced indents, requiring recognized material products and validating the source quantity budget. Existing PO/GRN/QC rules remain intact. Tested BOM expansion, missing BOM and material vs order reservation quantities. Existing incorrectly posted receipts are not reversed automatically. The server helper accepts Raw Material, Packing Material and Consumable classifications; verify live master labels before rollout.
+4. **Duplicate WO from QC** — search the raw authenticated document set, follow QC ancestry and compare source sales-order line IDs where available. An unambiguous matching open WO is opened and receives a saved QC reference; multiple candidates raise an error; creating a new WO when no candidate exists requires UI confirmation. The SQL helper permits only the scoped QC link through the existing source-edit protection, with original server permissions retained (including approval permissions where required by status). Tested QC lineage and different sales-order lines. Existing duplicate WOs remain untouched; concurrent creation, live link permissions and the named job are unverified.
+5. **Session** — the existing timed refresh is retained without route-triggered reauthentication. Startup retries transient failures and preserves saved credentials on network errors/timeouts. Sign-in fields clear on restoration/logout paths and select on focus; a slow restore offers retry and a deliberate return to sign-in. Access checks remain server-authoritative. Existing session retry tests pass. Full-day session behavior and startup timing are not verified; no server authorization bypass is introduced.
+6. **Test visibility** — the existing admin-only Include test records switch and persisted classifications are reused. Register and sidecar metadata aliases, party references, stored report projections, search hits and generic register counts are filtered consistently in the updated paths. Raw data is retained for integrity calculations. Tested exact QA references, admin toggle and original collection retention. Live coverage of every register/report/picker is not verified; reports aggregated outside these projections may require separate verification. No new admin screens or automatic deletes.
+7. **Reservations** — Fetch and the per-line stage summary use the same raw reservation allocations, including hidden saved drafts; display remains permission-aware. Authorized users can reject unprocessed drafts with confirmation and free their reservation; the cleanup action is restricted to broken workflow links. The SQL patch permits rejecting an unprocessed draft with unchanged commercial/source fields without requiring missing assignment or obsolete source validation, while retaining original permission, projection and downstream checks. Existing deletion path frees its incoming link. Tested stage amounts and rejected/deleted draft availability. WK/26-27/00002 is not verified recovered: if its quantity is consumed by a posted document, it cannot safely be freed by rejecting a draft.
+
+## Files changed or added
+- `src/main.jsx` — session recovery and filtered projections.
+- `src/process-fetch.js` — invoice terms, master lookup, source quantity allocation.
+- `src/process-fetch-ui.jsx` — raw reservation arithmetic for source picker.
+- `src/process-rules.js` — release due date and HSN validation.
+- `src/process-store.js` — canonical save, handoff, QC link, safe draft rejection.
+- `src/process-workspace.jsx` — canonical field binding, product selection, reservation controls and workflow permission checks.
+- `src/reservation-summary.js` — source allocation quantities.
+- `src/test-record-isolation.js` — register/sidecar classifications and visibility.
+- `src/invoice-due-date.js` (new) — shared due-date normalization.
+- `supabase/migrations/20261209_scoped_invoice_bom_reservations.sql` (new) — guarded, transactional database update; no existing rows, RLS policies or public RPC signatures changed.
+- `tests/final-six-flow-corrections.test.js` — update obsolete DC fallback expectation to mandatory saved due date; direct SO fallback still tested.
+- `tests/seven-scoped-fixes.test.js` (new) — six regression tests, including static SQL anchor checks.
+- This report (new).
+
+## Actual verification
+- `node --test tests/*.test.js`: **282 passed, 0 failed**, using installed global TypeScript exposed as a local test dependency; six additional tests compared with the 276-test baseline.
+- TypeScript parser: all 11 changed JS/JSX/test files parse with zero syntax diagnostics.
+- SQL patch anchors: all four match exactly once in both included ERP_PRODUCTION_FLOWS_UPDATE.sql and ERP_PRODUCTION_PROCESS_CONTROLS.sql. This is a static check, not a PostgreSQL execution test.
+- `npm ci --offline`: failed because yocto-queue was not cached; local Node is 22.16.0, project requires 24.x.
+- `npm run verify`: stops at missing ESLint. Separate `npm run typecheck`: missing vite/client declarations; separate `npm run build`: Vite unavailable. These are not successful full build/lint/typecheck results.
+- No browser test or live Supabase migration executed. No Vercel/GitHub deployment performed.
+
+## Deployment (staging first)
+1. Preserve .env and the current Git working tree; use Node 24. Extract the files at the existing project root, not into a nested repository directory. Run `npm ci` and `npm run verify` locally. Do not push if verification fails.
+2. Back up the database. Confirm the project referenced by the actual configured Supabase URL. Verify that the earlier test-record metadata migration and v4 Work Order/Indent migration are already deployed where required. Do not rerun the obsolete failed v3 migration or an all-in-one setup script.
+3. Apply ONLY the new 20261209 migration in a staging database matching production. Its transaction aborts if guarded anchors do not match; do not bypass a guard. Inspect the live trigger and commit function definitions first if revision errors occur. Never expose credentials or service role keys.
+4. Test DC/26-27/00002 -> invoice (both Continue and direct Fetch), HSN on PRD-00081, BOM-based indent and no-BOM path, IQC -> existing WO and saved QC reference, a normal session plus simulated network interruption, test visibility in all reports/registers/pickers, and WK/26-27/00002 Reservations. Use a disposable database or clearly marked QA data, not unapproved production postings. Verify database permissions and concurrent reservations.
+5. Only after staging succeeds apply the new SQL to the correct production project, deploy the matching frontend through the connected GitHub/Vercel pipeline, and verify the same scenarios. No new Edge Function deployment is part of this change.
+
+## Outstanding
+Live SQL compatibility and execution, full dependency-based verification, actual browser behavior, invoice release/payment and specific record recovery, all-report visibility, duplicate prevention under concurrent submissions and full-day session stability remain unverified. This package is a scoped engineering candidate, not a production-certified release.
