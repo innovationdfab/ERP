@@ -14,7 +14,7 @@ const raw = {
  'Material Issue':['Vendor','MATERIAL ISSUE|MATERIAL SCRAP','Departments|Remarks|Work Order No.|Project Name/Code|Sale Order No|PO Number'],
  'Production Output':['Customer','OUTPUT','Remarks|PO Number|Ref Work Order Number|Target Date|Next Task Assigned to'],
  'Outward QC':['Vendor','Outward QC',`${quality}|Stage|Weld Repair Drawing Number|Pipe Welding Drawing Number|Dispatch Date|MPT Test Date|Remarks`],
- 'Delivery Challan':['Vendor','DELIVERY CHALLAN','Consignee|Category|Approximate Goods Value|Tran Ref No|PO Number|MGP/Customer DC Number|Project Name|Eway Bill No|Vehicle No.|Transporter Name|Eway Bill Date|Valid Upto|Kind Attention|Remarks|Bill Of Loading/LR-RR No.|MGP/Customer Dc Date|PO Date|Managed By|Scope Of Work|C Number|A Number'],
+ 'Delivery Challan':['Customer','DELIVERY CHALLAN','Consignee|Category|Approximate Goods Value|Tran Ref No|PO Number|MGP/Customer DC Number|Project Name|Eway Bill No|Vehicle No.|Transporter Name|Eway Bill Date|Valid Upto|Kind Attention|Remarks|Bill Of Loading/LR-RR No.|MGP/Customer Dc Date|PO Date|Managed By|Scope Of Work|C Number|A Number'],
  'Sales Invoice':['Customer','LOCAL|EXPORT',`Invoice Category|${shipping}`,'Documents Upload'],
  'Purchase':['Vendor','PURCHASE INVOICE','Order Remarks|Invoice No.|Invoice Date|Sale Order Number|Project Name|Approved By|Purchased By|Work Order Number'],
  'Job Work Inward':['Vendor','Job Work Inward','Remarks|PO Number|DC NO.|DC Date.|Approximate Goods Value.|Kind Attention|SUB Vendor|Project Name|C Number|A Number|Next Task Assigned to|Target Date','Attachment'],
