@@ -20,7 +20,8 @@ test('empty route masters cannot be approved or loaded; valid saved operations r
  const ops=[{process:'Cutting',setup:'5',cycle:'2'},{process:'Machining',setup:'10',cycle:'4'}];
  assert.equal(routeOperationsIssue(ops),'');assert.deepEqual(ops.map(o=>o.process),['Cutting','Machining']);
  assert.match(main,/approvalIssue=\{r=>routeApprovalIssue\(details\[r\[0\]\]\?\.lines\)\}/);
- assert.match(workspace,/row\?\.\[5\]!=='ACTIVE'\|\|routeOperationsIssue/);
+ assert.match(workspace,/loadRouteMasterOperations\(doc,routeMasterRows,routeMasterDetails\)/);
+ assert.match(read('src/route-operation-editor.js'),/routeOperationsIssue\(lines.map/);
 });
 test('BOM approval requires real RM components and allows verified scrap quantities',()=>{
  const form={product:'FG-1',qty:'1'},lines=[{code:'RM-1',qty:'3',uom:'KG',scrapPercent:'5'}];

@@ -56,7 +56,7 @@ function addDocument(changes,expected,snapshot,doc,configs){
 }
 export async function saveProcessDocument(input,configs,snapshot,action='save',extraDocs=[]){
  const doc=canonicalInvoiceTerms(structuredClone(input));
- if(!doc.number&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
+ if((!doc.number||doc.module==='Delivery Challan')&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
  // Commit the product-master HSN and UOM, not just a transient register projection.
  doc.lines=(doc.lines||[]).map(line=>fillProductLineDetails(line));
@@ -168,7 +168,7 @@ export async function forwardProcessDocument(doc,target,configs){
  if(target==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.module)){
   pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;
  }
- if(schemas[target]?.party&&!targetDoc.party){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
+ if(schemas[target]?.party&&(!targetDoc.party||target==='Delivery Challan'&&!partyMasterOptions('Customer').includes(String(targetDoc.party).trim()))){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
  targetDoc.number='__ERP_PENDING_NUMBER__';
  const snapshot=snapshotForEdit(),changes={},expected={};
  for(const key of [sideKey(doc.module),rowKey(doc.module)])setChange(changes,expected,snapshot,key,snapshot[key]??null);

@@ -1,4 +1,5 @@
 import {documentInvoiceDueDate} from './invoice-due-date.js';
+import {partyMasterOptions} from './party-master.js';
 import {readStored,todayISO} from './erp-utils.js';
 import {explodePurchaseIndent} from './purchase-indent-bom.js';
 import {schemas,nextStages,OWNERS} from './process-schema.js';
@@ -174,11 +175,18 @@ function mappedHeaders(module,source,documents){
 export function applyFetch(target,source,selection,documents){
  const issue=fetchSourceIssue(source,target.module);if(issue)throw new Error(issue);
  if(target.number&&(source.references?.[target.module]===target.number||source.root?.module===target.module&&source.root?.number===target.number))throw new Error('This source would create a circular document link.');
+ // Outward QC historically labels its party Vendor. A Delivery Challan must
+ // carry the customer from the linked sales order, not that legacy label/value.
+ const qcChallan=target.module==='Delivery Challan'&&source.module==='Outward QC';
+ const orderRef=source.references?.['Sales Orders']||(source.root?.module==='Sales Orders'?source.root.number:'');
+ const challanOrder=qcChallan&&orderRef?documents.find(d=>d.module==='Sales Orders'&&d.number===orderRef):null;
+ const customerOptions=qcChallan?partyMasterOptions('Customer'):[];
+ const sourceParty=qcChallan?(challanOrder?.party|| (customerOptions.includes(source.party)?source.party:'')):source.party;
  const previous=target.fetch&&documents.find(d=>sameSource(target,d));
  const ownedHeaders=target.fetch?.headerValues||(previous?mappedHeaders(target.module,previous,documents).values:{});
  const ownedParty=target.fetch&&Object.hasOwn(target.fetch,'partyValue')?target.fetch.partyValue:previous&&sourceUsesSameParty(previous,target.module)?previous.party:undefined;
  const canRefreshParty=Boolean(target.fetch)&&ownedParty!==undefined&&target.party===ownedParty;
- if(target.party&&source.party&&sourceUsesSameParty(source,target.module)&&target.party!==source.party&&!canRefreshParty)throw new Error('The source belongs to a different party. Choose a matching document or clear the party first.');
+ if(target.party&&sourceParty&&sourceUsesSameParty(source,target.module)&&target.party!==sourceParty&&!canRefreshParty)throw new Error('The source belongs to a different party. Choose a matching document or clear the party first.');
  const currency=source.header?.['Currency Type']||source.context?.['Currency Type'];if(currency&&!(target.defaultCurrency&&target.header?.['Currency Type']==='INR'&&!target.party&&!target.number)&&target.header?.['Currency Type']&&currency!==target.header['Currency Type'])throw new Error('Source and destination currencies must match.');
  for(const [to,from]of Object.entries(source.workflowMap||{})){
   if(!schemas[target.module].fields.includes(to))continue;
@@ -192,7 +200,7 @@ export function applyFetch(target,source,selection,documents){
  for(const [field,value]of Object.entries(ownedHeaders))if(header[field]===value)delete header[field];
  const mapped=mappedHeaders(target.module,source,documents);
  for(const [field,value]of Object.entries(mapped.values))if(mapped.forced.has(field)||header[field]===undefined||header[field]===''){header[field]=value;headerValues[field]=value;}
- const matchingParty=sourceUsesSameParty(source,target.module),order=documents.find(d=>d.module==='Sales Orders'&&d.number===source.references?.['Sales Orders']),party=matchingParty?source.party:target.party||(!supplierModules.has(target.module)?order?.party||'':'');
+ const matchingParty=sourceUsesSameParty(source,target.module),order=documents.find(d=>d.module==='Sales Orders'&&d.number===source.references?.['Sales Orders']),party=qcChallan?(sourceParty||(customerOptions.includes(target.party)?target.party:'')):matchingParty?source.party:target.party||(!supplierModules.has(target.module)?order?.party||'':'');
  const assignment={...target.assignment};
  if(!target.number&&target.flow!==source.flow&&!assignment.user&&!assignment.due&&!assignment.instructions&&assignment.department===(OWNERS[nextStages(target)[0]]||''))assignment.department=OWNERS[nextStages({...target,flow:source.flow})[0]]||'';
  const context={...source.context,...Object.fromEntries(['Project Name','Project Name/Code','PO Number','Buyer PO No.','Currency Type','Terms of payment','Payment Terms'].map(k=>[k,source.header?.[k]||source.context?.[k]]).filter(([,v])=>v))};
