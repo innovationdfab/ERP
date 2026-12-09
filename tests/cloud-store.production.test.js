@@ -265,3 +265,11 @@ test('FR22 QC link save reconciles a lost response instead of reporting a failed
  globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;assert.equal(options.timeoutMs,120000);mock.saved.set(key,args.p_changes[key]);throw Object.assign(Error('Failed to fetch'),{uncertainWrite:true});}return original(name,args,options);};
  try{await commitProcessChanges({[key]:{[number]:{...old,source:{module:'Outward QC',number:'OQ/TEST'}}}},initial,'save');assert.equal(writes,1);assert.equal(readCloudValue(key)[number].source.number,'OQ/TEST');}finally{setCloudAccessToken('');}
 });
+
+test('FR23 confirmed invoice release stays successful if the optional read-back fails',async()=>{
+ const key='dfab-process-Sales Invoice',number='SI/26-27/00005',old={module:'Sales Invoice',number,status:'DRAFT',history:[]},initial={[key]:{[number]:old}};
+ const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc,oldWindow=globalThis.window,events=[];let writes=0;
+ globalThis.window={dispatchEvent:event=>events.push({type:event.type,detail:event.detail})};
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process')writes++;if(name==='erp_get_ui_state')throw Object.assign(Error('Cannot reach Supabase (Failed to fetch)'),{uncertainWrite:true});return original(name,args,options);};
+ try{const result=await commitProcessChanges({[key]:{[number]:{...old,status:'RELEASED',history:[{status:'RELEASED',action:'save'}]}}},initial,'save');assert.equal(result[key][number].status,'RELEASED');assert.equal(mock.saved.get(key)[number].status,'RELEASED');assert.equal(writes,1);assert.ok(events.some(e=>e.type==='erp-operation-feedback'&&e.detail.title==='Released'));assert.ok(!events.some(e=>e.type==='erp-storage-error'));await flushCloudWrites();}finally{setCloudAccessToken('');globalThis.window=oldWindow;}
+});
