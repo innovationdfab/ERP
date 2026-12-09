@@ -182,6 +182,9 @@ export function challanSalesOrder(source,documents){
  const lookup=ref=>ref&&documents.find(d=>d.module===ref.module&&d.number===ref.number);
  const collect=doc=>{
   if(doc.references?.['Sales Orders'])refs.add(doc.references['Sales Orders']);
+  // Older Challans and production records can retain the SO only in a saved header.
+  // Never guess from a party name or product code.
+  if(!doc.references?.['Sales Orders']&&doc.root?.module!=='Sales Orders')for(const label of ['SO No','SO Ref No','Sales Order No','Sale Order No','Sale Order Number','Sales Order Number']){const number=doc.header?.[label];if(typeof number==='string'&&number.trim()&&number!=='-')refs.add(number.trim());}
   if(doc.root?.module==='Sales Orders'&&doc.root.number)refs.add(doc.root.number);
   // Older saved cards sometimes keep the upstream document reference rather
   // than the direct source pointer. Only follow exact, existing job links.
@@ -191,7 +194,7 @@ export function challanSalesOrder(source,documents){
  };
  while(current){
   const key=JSON.stringify([current.module,current.number]);if(seen.has(key))return null;seen.add(key);
-  if(current.module==='Sales Orders')return current;
+  if(current.module==='Sales Orders')return refs.size&&(!refs.has(current.number)||refs.size!==1)?null:current;
   collect(current);current=lookup(current.source);
  }
  // Use an unambiguous saved reference only if the primary chain was incomplete.
@@ -209,9 +212,11 @@ export function withChallanCustomer(doc,documents){
  const order=challanSalesOrder(doc,documents);
  // The SQL release guard reads references, while the UI can use source.
  const qcReference=doc.source?.module==='Outward QC'?{'Outward QC':doc.source.number}:{};
- return {...doc,...(order?.party?.trim()?{party:order.party,header:{...doc.header,Customer:order.party}}:{}),references:{...doc.references,...qcReference,...(order?.party?.trim()?{'Sales Orders':order.number}:{})}};
+ const customerHeader={...doc.header,Customer:order?.party};delete customerHeader.Vendor;
+ return {...doc,...(order?.party?.trim()?{party:order.party,header:customerHeader}:{}),references:{...doc.references,...qcReference,...(order?.party?.trim()?{'Sales Orders':order.number}:{})}};
 }
 export function applyFetch(target,source,selection,documents){
+ if(target.module==='Sales Invoice'&&source?.module==='Delivery Challan')source=withChallanCustomer(source,documents);
  const issue=fetchSourceIssue(source,target.module);if(issue)throw new Error(issue);
  if(target.number&&(source.references?.[target.module]===target.number||source.root?.module===target.module&&source.root?.number===target.number))throw new Error('This source would create a circular document link.');
  // Outward QC historically labels its party Vendor. A Delivery Challan must
@@ -219,6 +224,7 @@ export function applyFetch(target,source,selection,documents){
  const qcChallan=target.module==='Delivery Challan'&&source.module==='Outward QC';
  const challanOrder=qcChallan?challanSalesOrder(source,documents):null;
  const existingOrder=qcChallan?challanSalesOrder(target,documents):null;
+ if(existingOrder&&!challanOrder)throw new Error('The selected Outward QC has no verified Sales Order link. Select the passed QC for this Challan.');
  if(existingOrder&&challanOrder&&existingOrder.number!==challanOrder.number)throw new Error('This Outward QC belongs to a different Sales Order. Select QC for the current job.');
  const customerOptions=qcChallan?partyMasterOptions('Customer'):[];
  const sourceParty=qcChallan?(challanOrder?.party||''):source.party;
@@ -245,7 +251,7 @@ export function applyFetch(target,source,selection,documents){
  if(!target.number&&target.flow!==source.flow&&!assignment.user&&!assignment.due&&!assignment.instructions&&assignment.department===(OWNERS[nextStages(target)[0]]||''))assignment.department=OWNERS[nextStages({...target,flow:source.flow})[0]]||'';
  const context={...source.context,...Object.fromEntries(['Project Name','Project Name/Code','PO Number','Buyer PO No.','Currency Type','Terms of payment','Payment Terms'].map(k=>[k,source.header?.[k]||source.context?.[k]]).filter(([,v])=>v))};
  const result={...target,defaultCurrency:false,context,assignment,status:'DRAFT',flow:source.flow,party,header,lines,source:{module:source.module,number:source.number},root:source.root||{module:source.module,number:source.number},references:{...source.references,[source.module]:source.number,...(challanOrder?{'Sales Orders':challanOrder.number}:{})},assignedTo:structuredClone(source.assignment),fetch:{version:2,at:new Date().toISOString(),headerValues,...(matchingParty?{partyValue:party}:{})}};
- if(qcChallan&&challanOrder)result.header={...result.header,Customer:party};
+ if(qcChallan&&challanOrder){result.header={...result.header,Customer:party};delete result.header.Vendor;}
  delete result.legacy;delete result.legacyRow;
  const commercial=new Set(['Sales Enquiries','Sales Quotations','Sales Orders','Delivery Challan','Sales Invoice','Proforma Invoice','Sales Return','Credit Note']);
  if(commercial.has(target.module)){
@@ -288,6 +294,26 @@ export function applyFetch(target,source,selection,documents){
    result.header={...result.header,'Credit Days':String(resultingDays),'Due Date':due};
   }
  }
+ result.total=documentAmounts(result).gross;
+ return result;
+}
+/** Persist a QC relink without rewriting the existing Challan's commercial lines. */
+export function prepareChallanQcLink(original,fetched,documents){
+ const before=challanSalesOrder(original,documents),after=challanSalesOrder(fetched,documents);
+ if(original.module!=='Delivery Challan'||fetched.module!==original.module||!original.number||fetched.number!==original.number||fetched.source?.module!=='Outward QC'||!after||before&&before.number!==after.number)throw new Error('Select passed Outward QC for the existing Challan’s Sales Order.');
+ const existing=(original.lines||[]).filter(l=>String(l.code||l.description||'').trim());
+ if(!existing.length)return fetched;
+ // The direct Save QC link action is deliberately conservative: if the user
+ // wants different items/quantities they must review the editable draft instead.
+ const used=new Set();
+ const lines=fetched.lines.map(line=>{
+  const candidates=existing.filter(old=>!used.has(old.id)&&old.code===line.code&&old.uom===line.uom&&Math.abs(Number(old.quantity)-Number(line.quantity))<0.000001&&(!old.rootLineId||old.rootLineId===line.rootLineId));
+  if(candidates.length!==1)throw new Error('QC quantities or item identity differ from the existing Challan. Use Fetch selected items, review the lines, and save the draft instead.');
+  const old=candidates[0];used.add(old.id);
+  return {...old,sourceLineId:line.sourceLineId,rootLineId:line.rootLineId};
+ });
+ if(used.size!==existing.length)throw new Error('Select all existing Challan items with their original quantities before saving the QC link.');
+ const result={...fetched,lines,charges:original.charges||[],adjustment:original.adjustment,fetch:{...fetched.fetch,...(original.fetch?.financial?{financial:original.fetch.financial}:{})}};
  result.total=documentAmounts(result).gross;
  return result;
 }

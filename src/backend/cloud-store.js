@@ -37,6 +37,9 @@ function assertSession(revision) {
 
 class QueuedChangeConflict extends Error {}
 const samePayload=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+// jsonb may reorder object keys on read-back. Array ordering remains significant.
+const canonicalJson=value=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
+const sameConfirmedPayload=(a,b)=>canonicalJson(a)===canonicalJson(b);
 const cachedPayload=key=>cache.has(key)?cache.get(key):null;
 const committedPayload=key=>committed.has(key)?committed.get(key):null;
 function checkQueuedSnapshot(key,expected) {
@@ -295,7 +298,28 @@ export async function commitProcessChanges(changes, expected, action = 'save') {
     assertWriteAllowed();
     for (const key of keys) checkQueuedSnapshot(key, base[key]);
     try {
-      await rpc('erp_commit_process', {p_changes:payload,p_expected:base,p_action:action}, {accessToken:token});
+      const args={p_changes:payload,p_expected:base,p_action:action};
+      const challanApproval=action==='approve'&&keys.includes('dfab-process-Delivery Challan');
+      const options=challanApproval?{accessToken:token,timeoutMs:60000}:{accessToken:token};
+      try{await rpc('erp_commit_process',args,options);}
+      catch(error){
+       if(!challanApproval)throw error;
+       // A server-reported statement cancellation rolls back the RPC. Retry that
+       // definite failure once with the original compare-and-swap expectations.
+       if(error.code==='57014'&&error.status){
+        assertSession(revision);
+        try{await rpc('erp_commit_process',args,options);error=null;}catch(retryError){error=retryError;}
+       }
+       if(!error){/* Server confirmed the single retry. */}
+       else if(error.uncertainWrite||error.status===408||error.status>=500){
+        // A network timeout is NOT proof of rollback. Read the authoritative
+        // database and accept success only if every section matches this write.
+        let rows;try{rows=await rpc('erp_get_ui_state',{}, {accessToken:token});}catch{throw error;}
+        assertSession(revision);
+        const actual=new Map((rows||[]).map(row=>[row.storage_key,row.payload]));
+        if(!keys.every(key=>actual.has(key)&&sameConfirmedPayload(actual.get(key),payload[key])))throw new Error('Challan approval outcome is uncertain. Reload the record and check its saved status before retrying; no uncertain write was automatically repeated.');
+       }else throw error;
+      }
     } catch (error) {
       if (!isMissingIntegrityRpc(error,'erp_commit_process')) throw error;
       throw new Error('Atomic process saving is unavailable. Apply supabase/DFAB_PROCESS_UPGRADE.sql before saving.');

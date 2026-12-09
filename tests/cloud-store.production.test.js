@@ -172,3 +172,20 @@ test('process numbers require an active session and use the authenticated number
  test('confirmed validation rejection leaves later atomic saves available without reload',async()=>{const mock=createRpc({'dfab-erp-Test':[]});await initializeCloudStore('test-jwt');mock.rejectOnce();await assert.rejects(commitProcessChanges({'dfab-erp-Test':[['bad']]},{'dfab-erp-Test':[]}),/Party required/);assert.deepEqual(readCloudValue('dfab-erp-Test'),[]);await commitProcessChanges({'dfab-erp-Test':[['valid']]},{'dfab-erp-Test':[]});assert.deepEqual(mock.saved.get('dfab-erp-Test'),[['valid']]);setCloudAccessToken('');});
 
  test('request timeout keeps uncertain atomic writes locked until reload',async()=>{const mock=createRpc({'dfab-erp-Test':[]});await initializeCloudStore('test-jwt');mock.rejectOnce(408);await assert.rejects(commitProcessChanges({'dfab-erp-Test':[['uncertain']]},{'dfab-erp-Test':[]}),/Party required/);await assert.rejects(commitProcessChanges({'dfab-erp-Test':[['retry']]},{'dfab-erp-Test':[]}),/failed|unsaved/i);assert.deepEqual(mock.saved.get('dfab-erp-Test'),[]);setCloudAccessToken('');});
+
+test('Challan approval timeout reconciles a confirmed commit without sending a duplicate write',async()=>{
+ const key='dfab-process-Delivery Challan',initial={[key]:{DC1:{status:'APPROVAL PENDING'}}},next={DC1:{status:'APPROVED',header:{a:1,b:2}}};
+ const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;assert.equal(options.timeoutMs,60000);mock.saved.set(key,{DC1:{header:{b:2,a:1},status:'APPROVED'}});throw Object.assign(Error('Timed out after commit'),{uncertainWrite:true});}return original(name,args,options);};
+ try{await commitProcessChanges({[key]:next},initial,'approve');assert.equal(writes,1);assert.deepEqual(readCloudValue(key),next);}finally{setCloudAccessToken('');}
+});
+test('unconfirmed Challan approval remains locked and is never blindly retried',async()=>{
+ const key='dfab-process-Delivery Challan',initial={[key]:{DC1:{status:'APPROVAL PENDING'}}};createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;throw Object.assign(Error('Network timeout'),{uncertainWrite:true});}return original(name,args,options);};
+ try{await assert.rejects(commitProcessChanges({[key]:{DC1:{status:'APPROVED'}}},initial,'approve'),/outcome is uncertain/);assert.equal(writes,1);await assert.rejects(commitProcessChanges({[key]:{DC1:{status:'APPROVED'}}},initial,'approve'),/unsaved/);assert.equal(writes,1);}finally{setCloudAccessToken('');}
+});
+test('Challan approval retries a server-confirmed statement cancellation once with identical snapshot',async()=>{
+ const key='dfab-process-Delivery Challan',initial={[key]:{DC1:{status:'APPROVAL PENDING'}}},next={DC1:{status:'APPROVED'}};createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0,first;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;if(writes===1){first=structuredClone(args);throw Object.assign(Error('canceling statement due to statement timeout'),{code:'57014',status:500});}assert.deepEqual(args,first);}return original(name,args,options);};
+ try{await commitProcessChanges({[key]:next},initial,'approve');assert.equal(writes,2);assert.deepEqual(readCloudValue(key),next);}finally{setCloudAccessToken('');}
+});

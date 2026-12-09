@@ -33,6 +33,11 @@ export function processDocuments(module,configs,{includeHidden=false}={}){
  const products=readStored('dfab-erp-products-v3',[]),productDetails=readStored('dfab-erp-products-details-v1',{});
  return (includeHidden?docs:visibleDocuments(module,docs)).map(d=>({...d,lines:(d.lines||[]).map(line=>line.hsn?line:{...line,hsn:resolveLineHsn(line,products,productDetails)})})).map(d=>{if(d.module!=='Sales Invoice')return d;const header=recoverInvoiceHeader(d.header,readStored('dfab-invoice-details-v1',{})[d.number]?.form);return {...d,header,date:isoDate(d.date)||isoDate(header.Date)};}).map(d=>configs[module]?.workflowOverride?{...d,workflowNext:configs[module].workflowOverride.target_page,workflowGates:configs[module].workflowOverride.gate_statuses,workflowMap:configs[module].workflowOverride.field_map}:d);
 }
+// Existing invoice handoffs may be reopened without allocating another number.
+export function linkedChallanInvoices(doc,configs,{includeHidden=false}={}){
+ if(doc?.module!=='Delivery Challan'||!doc.number)return [];
+ return processDocuments('Sales Invoice',configs,{includeHidden}).filter(d=>d.status!=='REJECTED'&&(d.source?.module==='Delivery Challan'&&d.source.number===doc.number||!d.source&&(d.references?.['Delivery Challan']||d.header?.['DC Number']||d.header?.['DC No'])===doc.number));
+}
 export function freshDocument(module,flow='manufacturing'){
  return {module,flow,defaultCurrency:module==='Sales Invoice',number:'',date:todayISO(),series:schemas[module]?.series[0]||'',party:'',status:'DRAFT',header:module==='Sales Invoice'?{'Currency Type':'INR','Credit Days':'0','Due Date':todayISO()}:{},lines:[newLine()],charges:[],operations:[],assignment:{department:OWNERS[nextStages({module,flow})[0]]||'',user:'',due:''},inspection:{inspector:'',result:'Pending',accepted:'0',rejected:'0',remarks:''},attachments:{},references:{},history:[],adjustment:'0'};
 }
@@ -141,6 +146,12 @@ export async function linkWorkOrderQc(workOrder,qc,configs){
  await commitProcessChanges(changes,expected,'save');return linked;
 }
 export async function forwardProcessDocument(doc,target,configs){
+ if(doc.module==='Delivery Challan'&&target==='Sales Invoice'){
+  const linked=linkedChallanInvoices(doc,configs);
+  if(linkedChallanInvoices(doc,configs,{includeHidden:true}).length!==linked.length)throw new Error('A hidden or archived invoice already reserves this Challan. Ask an authorized administrator to review it before creating another.');
+  if(linked.length>1)throw new Error('Multiple linked invoices exist. Open the Sales Invoice register and review the existing records.');
+  if(linked.length===1){pendingOpen={module:target,number:linked[0].number};return linked[0];}
+ }
  const issue=canForward(doc,target);if(issue)throw new Error(issue);
  if(target==='Work Order'&&['Inward QC','Outward QC','Inward Quality'].includes(doc.module)){
   const existingJob=findExistingJobWorkOrder(doc,allTransactionDocuments(configs));

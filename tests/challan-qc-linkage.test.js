@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
-import {freshDocument,snapshotForEdit} from '../src/process-store.js';
+import {freshDocument,snapshotForEdit,linkedChallanInvoices,forwardProcessDocument,takePendingOpen} from '../src/process-store.js';
 import {newLine} from '../src/process-schema.js';
-import {applyFetch,fetchSourceTypes,fetchSourceIssue,fetchAvailability,challanSalesOrder,withChallanCustomer,validateFetchedDocument} from '../src/process-fetch.js';
-import {validateReleaseChain,validateDocument} from '../src/process-rules.js';
+import {applyFetch,fetchSourceTypes,fetchSourceIssue,fetchAvailability,challanSalesOrder,withChallanCustomer,validateFetchedDocument,prepareChallanQcLink} from '../src/process-fetch.js';
+import {validateReleaseChain,validateDocument,canForward} from '../src/process-rules.js';
 import {setCloudAccessToken,writeCloudValue} from '../src/backend/cloud-store.js';
 const read=path=>readFileSync(new URL(`../${path}`,import.meta.url),'utf8');
 const line={...newLine(),id:'so-line',code:'PRD-TEST',description:'Test item',quantity:'2',uom:'Nos',rate:'100',hsn:'73089090'};
@@ -92,4 +92,67 @@ test('actual saveProcessDocument includes the corrected customer and both QC/ord
 });
 test('route-card instructions and required date are visible without changing existing route guards',()=>{
  const workspace=read('src/process-workspace.jsx');assert.match(workspace,/Choose an active Master Route Card No from the dropdown/);assert.match(workspace,/This master has no saved operations/);assert.match(workspace,/Task target date \* is required before release/);assert.match(workspace,/aria-describedby="route-master-guide"/);
+});
+
+test('existing Challan with only the saved SO header resolves the customer; conflicting QC cannot relink it',()=>{
+ const {dc,so,qc,documents}=fixture();
+ const old={...dc,source:undefined,root:undefined,references:{},header:{...dc.header,'SO No':so.number,Vendor:qc.party}};
+ const corrected=withChallanCustomer(old,documents);assert.equal(corrected.party,so.party);assert.equal(corrected.header.Customer,so.party);assert.equal(Object.hasOwn(corrected.header,'Vendor'),false);
+ assert.throws(()=>applyFetch(old,{...qc,source:undefined,root:undefined,references:{}},{'qc-line':2},documents),/no verified Sales Order/);
+});
+test('direct QC link preserves existing quantity, commercial values, line identity, dates and assignment',()=>{
+ const {dc,qc,documents}=fixture();const original={...dc,lines:[{...dc.lines[0],rate:'275',discount:'5',hsn:'73089090'}],charges:[{description:'Packing',amount:'35',cgst:'0',sgst:'0',igst:'0'}],adjustment:'1'};
+ const fetched=applyFetch(original,qc,{'qc-line':2},documents);
+ const linked=prepareChallanQcLink(original,fetched,documents);
+ assert.equal(linked.lines[0].id,original.lines[0].id);assert.equal(linked.lines[0].rate,'275');assert.equal(linked.lines[0].discount,'5');assert.equal(linked.lines[0].sourceLineId,'qc-line');assert.equal(linked.lines[0].quantity,'2');assert.deepEqual(linked.charges,original.charges);assert.equal(linked.adjustment,'1');assert.equal(linked.header['Due Date'],original.header['Due Date']);assert.deepEqual(linked.assignment,original.assignment);
+ assert.throws(()=>prepareChallanQcLink(original,applyFetch(original,qc,{'qc-line':1},documents),documents),/quantities or item identity differ/);
+});
+test('approved Challan can continue under the ordinary invoice gate without bypassing a deliberately stricter gate',()=>{
+ const {dc}=fixture();const approved={...dc,status:'APPROVED',workflowNext:'Sales Invoice',workflowGates:['Approved','Dispatched','Delivered']};
+ assert.equal(canForward(approved,'Sales Invoice'),'');assert.equal(canForward({...approved,status:'Approved'},'Sales Invoice'),'');assert.match(canForward({...approved,workflowGates:['Dispatched']},'Sales Invoice'),/published workflow/);assert.match(canForward({...approved,status:'DRAFT'},'Sales Invoice'),/gate/);
+});
+test('existing linked invoice reopens without another numbered write',async()=>{
+ const {dc}=fixture();const approved={...dc,status:'APPROVED'},invoice={...freshDocument('Sales Invoice'),number:'SI/TEST-REOPEN',status:'RELEASED',source:sourceRef(approved),party:dc.party};
+ setCloudAccessToken('fixture-invoice-reopen');try{writeCloudValue('dfab-process-Sales Invoice',{[invoice.number]:invoice});assert.equal(linkedChallanInvoices(approved,{}).length,1);const result=await forwardProcessDocument(approved,'Sales Invoice',{});assert.equal(result.number,invoice.number);assert.deepEqual(takePendingOpen('Sales Invoice'),{module:'Sales Invoice',number:invoice.number});}finally{setCloudAccessToken('');}
+});
+test('direct Fetch save handler awaits persistence and retains selection after a rejected save',async()=>{
+ const {dc,qc,documents}=fixture();const compiled=ts.transpileModule(read('src/process-fetch-ui.jsx'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});assert.equal(compiled.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+ let cursor=0,tree,calls=0,saved;const slots=[];
+ const state=initial=>{const i=cursor++;if(!Object.hasOwn(slots,i))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];};
+ const react={createElement:(type,props,...children)=>({type,props:{...props,children}}),useState:state,useRef:initial=>state({current:initial})[0],useEffect:()=>{}};
+ const require=id=>id==='react'?{__esModule:true,default:react,...react}:id==='react-dom'?{createPortal:node=>node}:id==='./process-fetch.js'?{fetchSourceTypes,fetchSourceIssue,fetchAvailability,applyFetch,challanSalesOrder}:id==='./filter-rules.js'?{matchesSearch:()=>true,withinDateRange:()=>true}:id==='./date-input.jsx'?{DateInput:()=>null}:null;
+ const exports={};runInNewContext(compiled.outputText,{require,exports,document:{body:{}},console});
+ const onSave=async value=>{calls++;if(calls===1)throw Error('Save rejected in fixture');saved=value;};
+ const render=()=>{cursor=0;tree=exports.FetchDialog({doc:dc,documents,reservationDocuments:documents,onClose:()=>{},onFetch:()=>{throw Error('Must not stage a direct save');},onSave});};
+ const children=node=>Array.isArray(node)?node.flatMap(children):node&&typeof node==='object'?[node,...children(node.props?.children)]:[];
+ const text=node=>Array.isArray(node)?node.map(text).join(''):node&&typeof node==='object'?text(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';
+ const find=label=>children(tree).find(n=>n.props?.['aria-label']===label),button=()=>children(tree).find(n=>n.type==='button'&&text(n)==='Save QC link');
+ render();find('Fetch source document').props.onChange({target:{value:qc.number}});render();assert.ok(button().props.disabled);find('Replace current lines').props.onChange({target:{checked:true}});render();assert.equal(Boolean(button().props.disabled),false);await button().props.onClick();render();assert.match(text(tree),/Save rejected in fixture/);assert.equal(find('Fetch source document').props.value,qc.number);await button().props.onClick();assert.equal(saved.references['Outward QC'],qc.number);assert.equal(saved.party,'ALPHA TRADING CO');assert.equal(calls,2);
+});
+
+test('existing SO-based Challan is saved in place with the QC source and replaces its old link atomically',async()=>{
+ const {dc,qc,so,wo,op,documents}=fixture();const configs={'Delivery Challan':{columns:['DC No','Customer','SO No','Product','Qty','Vehicle','Status']}};
+ setCloudAccessToken('fixture-existing-challan-relink');try{
+  writeCloudValue('dfab-erp-customers-v2',[['C-TEST',so.party]]);
+  for(const d of [so,wo,op,qc,dc])writeCloudValue(`dfab-process-${d.module}`,{[d.number]:d});
+  const prior=[{from:'Sales Orders',reference:so.number,to:dc.module,created:dc.number,at:'old'}];writeCloudValue('dfab-workflow-links-v1',prior);
+  let committed;globalThis.__erpChallanTestCommit=async(changes,expected,action)=>{committed={changes,expected,action};};
+  const backendUrl=new URL('../src/backend/cloud-store.js',import.meta.url).href;
+  const source=read('src/process-store.js').replace("import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';",`import {exportCloudSnapshot,commitNumberedProcess,nextProcessNumber} from '${backendUrl}'; const commitProcessChanges=(...args)=>globalThis.__erpChallanTestCommit(...args);`).replace(/from ['"](\.\/[^'"]+)['"]/g,(_,relative)=>`from '${new URL(`../src/${relative}`,import.meta.url).href}'`);
+  const store=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const linked=prepareChallanQcLink(dc,applyFetch(dc,qc,{'qc-line':2},documents),documents);
+  const saved=await store.saveProcessDocument(linked,configs,snapshotForEdit(),'save');
+  assert.equal(saved.number,dc.number);assert.equal(committed.action,'save');assert.equal(Object.keys(committed.changes['dfab-process-Delivery Challan']).length,1);assert.equal(committed.changes['dfab-process-Delivery Challan'][dc.number].party,so.party);assert.equal(committed.changes['dfab-erp-Delivery Challan'][0][1],so.party);assert.deepEqual(committed.expected['dfab-workflow-links-v1'],prior);assert.equal(committed.changes['dfab-workflow-links-v1'].length,1);assert.equal(committed.changes['dfab-workflow-links-v1'][0].reference,qc.number);assert.equal(committed.changes['dfab-workflow-links-v1'][0].created,dc.number);
+ }finally{delete globalThis.__erpChallanTestCommit;setCloudAccessToken('');}
+});
+test('approved QC-linked Challan creates an invoice handoff through the actual numbered-save path',async()=>{
+ const {dc,qc,so,wo,op,documents}=fixture();const approved={...prepareChallanQcLink(dc,applyFetch(dc,qc,{'qc-line':2},documents),documents),status:'APPROVED',workflowNext:'Sales Invoice',workflowGates:['Approved','Dispatched','Delivered']};
+ setCloudAccessToken('fixture-new-invoice-handoff');try{
+  writeCloudValue('dfab-erp-customers-v2',[['C-TEST',so.party]]);for(const d of [so,wo,op,qc,approved])writeCloudValue(`dfab-process-${d.module}`,{[d.number]:d});
+  let committed;globalThis.__erpChallanNumberedCommit=async(changes,expected,module,prefix,year,action)=>{committed={changes,expected,module,prefix,year,action};return `SI/${year}/00001`;};
+  const backendUrl=new URL('../src/backend/cloud-store.js',import.meta.url).href;
+  const source=read('src/process-store.js').replace("import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';",`import {exportCloudSnapshot,commitProcessChanges,nextProcessNumber} from '${backendUrl}'; const commitNumberedProcess=(...args)=>globalThis.__erpChallanNumberedCommit(...args);`).replace(/from ['"](\.\/[^'"]+)['"]/g,(_,relative)=>`from '${new URL(`../src/${relative}`,import.meta.url).href}'`);
+  const store=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);const saved=await store.forwardProcessDocument(approved,'Sales Invoice',{});
+  assert.equal(committed.module,'Sales Invoice');assert.equal(committed.action,'handoff');assert.equal(saved.party,so.party);assert.equal(saved.header['Due Date'],'2027-01-07');assert.equal(saved.references['Delivery Challan'],approved.number);assert.equal(saved.references['Outward QC'],qc.number);assert.equal(saved.lines[0].hsn,'73089090');assert.equal(store.takePendingOpen('Sales Invoice').number,saved.number);
+ }finally{delete globalThis.__erpChallanNumberedCommit;setCloudAccessToken('');}
 });

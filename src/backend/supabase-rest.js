@@ -50,19 +50,20 @@ async function transport(path, options = {}) {
   // Abort does not guarantee a previously submitted database write was rolled
   // back. Callers must reconcile state after any uncertain write outcome.
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
+  const { timeoutMs = 30000, ...fetchOptions } = options;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let response;
   let bodyText;
   try {
-    response = await fetch(`${url}${path}`, { ...options, signal: controller.signal });
+    response = await fetch(`${url}${path}`, { ...fetchOptions, signal: controller.signal });
     bodyText = await response.text();
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error('Supabase did not respond within 30 seconds. For a save, reload and confirm whether the document exists before retrying.');
+      throw Object.assign(new Error(`Supabase did not respond within ${timeoutMs/1000} seconds. For a save, reload and confirm whether the document exists before retrying.`),{uncertainWrite:true});
     }
-    throw new Error(
+    throw Object.assign(new Error(
       `Cannot reach Supabase. Check your connection and configured project URL. For a save, verify whether it completed before retrying. (${error?.message || 'network error'})`
-    );
+    ),{uncertainWrite:true});
   } finally {
     clearTimeout(timeout);
   }
@@ -229,14 +230,15 @@ export async function deleteRows(table, filterQuery, options = {}) {
   });
 }
 
-/** @param {{accessToken?: string}} [options] */
+/** @param {{accessToken?: string, timeoutMs?: number}} [options] */
 export async function rpc(functionName, args = {}, options = {}) {
-  const { accessToken } = options;
+  const { accessToken, timeoutMs } = options;
   if (!/^[a-z0-9_]+$/i.test(functionName)) throw new Error('Invalid function name.');
   return request(`/rest/v1/rpc/${functionName}`, {
     method: 'POST',
     headers: headers(accessToken),
     body: JSON.stringify(args),
+    ...(timeoutMs?{timeoutMs}:{}),
   });
 }
 
