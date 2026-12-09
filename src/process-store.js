@@ -40,6 +40,9 @@ export function financialYear(date){const year=Number(date.slice(0,4))-(Number(d
 export function snapshotForEdit(){return structuredClone(exportCloudSnapshot());}
 function setChange(changes,expected,snapshot,key,value){changes[key]=value;expected[key]=snapshot[key]??null;}
 function addDocument(changes,expected,snapshot,doc,configs){
+ // Both numbered handoffs and direct saves share this payload boundary.
+ // Mirror the final invoice due date after any source-date inheritance.
+ if(doc.module==='Sales Invoice')doc=canonicalInvoiceTerms(doc);
  const key=sideKey(doc.module),rowsKey=rowKey(doc.module);
  setChange(changes,expected,snapshot,key,{...(snapshot[key]||{}),[doc.number]:doc});
  const rows=snapshot[rowsKey]||[],invoice=doc.module==='Sales Invoice',idx=rows.findIndex(r=>r[invoice?1:0]===doc.number),row=projectRow(doc,configs[doc.module]?.columns||[],idx>=0?idx:rows.length);
