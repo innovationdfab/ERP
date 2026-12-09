@@ -213,3 +213,38 @@ test('Challan approval cannot retry when authoritative read-back fails',async()=
  globalThis.__erpProductionTestRpc=async(name)=>{if(name==='erp_commit_process')writes++;throw Object.assign(Error('Network unavailable'),{uncertainWrite:true});};
  try{await assert.rejects(commitProcessChanges({[key]:{DC1:{status:'APPROVED'}}},initial,'approve'),/outcome is uncertain/);assert.equal(writes,1);}finally{setCloudAccessToken('');}
 });
+
+test('Challan approval receipt confirms a normalized server record after a delayed read and preserves approval-only field rules',async()=>{
+ const key='dfab-process-Delivery Challan',number='DC/26-27/00003',old={module:'Delivery Challan',number,status:'APPROVAL PENDING',header:{'Due Date':'2027-01-07'},history:[]};
+ const initial={[key]:{[number]:old}},next={...old,status:'APPROVED',history:[{action:'approve',status:'APPROVED'}]};
+ const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0,reads=0,submitted;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{
+  if(name==='erp_commit_process'){writes++;submitted=args.p_changes[key][number];assert.equal(submitted.commitReceipt,undefined);assert.ok(submitted.history.at(-1).commitReceipt);throw Object.assign(Error('Lost response'),{uncertainWrite:true});}
+  if(name==='erp_get_ui_state'){assert.deepEqual(options.storageKeys,[key]);if(++reads===1)throw Error('Transient read failure');mock.saved.set(key,{[number]:{...submitted,header:{...submitted.header,'Invoice Due Date':'2027-01-07'}}});}
+  return original(name,args,options);
+ };
+ try{const result=await commitProcessChanges({[key]:{[number]:next}},initial,'approve');assert.equal(writes,1);assert.equal(reads,2);assert.equal(result[key][number].status,'APPROVED');assert.equal(readCloudValue(key)[number].header['Invoice Due Date'],'2027-01-07');}finally{setCloudAccessToken('');}
+});
+test('existing invoice release with lost network response reconciles without duplicate write',async()=>{
+ const key='dfab-process-Sales Invoice',number='SI/26-27/00009',old={module:'Sales Invoice',number,status:'DRAFT',history:[]};const initial={[key]:{[number]:old}};
+ const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;mock.saved.set(key,args.p_changes[key]);throw Object.assign(Error('Failed to fetch'),{uncertainWrite:true});}return original(name,args,options);};
+ try{await commitProcessChanges({[key]:{[number]:{...old,status:'RELEASED'}}},initial,'save');assert.equal(writes,1);assert.equal(readCloudValue(key)[number].status,'RELEASED');}finally{setCloudAccessToken('');}
+});
+test('numbered invoice handoff discovers its actual allocated number after a lost response',async()=>{
+ const key='dfab-process-Sales Invoice',pending='__ERP_PENDING_NUMBER__',number='SI/26-27/00012',initial={[key]:{}};const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process_numbered'){writes++;const materialized=JSON.parse(JSON.stringify(args.p_changes).replaceAll(pending,number));mock.saved.set(key,materialized[key]);throw Object.assign(Error('Failed to fetch'),{uncertainWrite:true});}return original(name,args,options);};
+ try{const actual=await cloudModule.commitNumberedProcess({[key]:{[pending]:{module:'Sales Invoice',number:pending,status:'DRAFT',history:[]}}},initial,'Sales Invoice','SI','26-27','handoff');assert.equal(actual,number);assert.equal(writes,1);assert.deepEqual(Object.keys(readCloudValue(key)),[number]);}finally{setCloudAccessToken('');}
+});
+test('invoice handoff retries once with identical receipt and payload after confirmed unchanged readback',async()=>{
+ const key='dfab-process-Sales Invoice',pending='__ERP_PENDING_NUMBER__',number='SI/26-27/00013',initial={[key]:{}};const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0,first;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process_numbered'){if(++writes===1){first=structuredClone(args);throw Object.assign(Error('Timeout'),{uncertainWrite:true});}assert.deepEqual(args,first);mock.saved.set(key,JSON.parse(JSON.stringify(args.p_changes[key]).replaceAll(pending,number)));return number;}return original(name,args,options);};
+ try{assert.equal(await cloudModule.commitNumberedProcess({[key]:{[pending]:{module:'Sales Invoice',number:pending,status:'DRAFT',history:[]}}},initial,'Sales Invoice','SI','26-27','handoff'),number);assert.equal(writes,2);}finally{setCloudAccessToken('');}
+});
+
+test('successful Challan commit refreshes authoritative normalized fields for the next transaction',async()=>{
+ const key='dfab-process-Delivery Challan',number='DC/26-27/00003',old={module:'Delivery Challan',number,status:'APPROVAL PENDING',header:{'Due Date':'2027-01-07'},history:[]},initial={[key]:{[number]:old}};
+ const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;const result=await original(name,args,options);const saved=mock.saved.get(key)[number];mock.saved.set(key,{[number]:{...saved,header:{...saved.header,'Invoice Due Date':'2027-01-07'}}});return result;}return original(name,args,options);};
+ try{await commitProcessChanges({[key]:{[number]:{...old,status:'APPROVED'}}},initial,'approve');assert.equal(writes,1);assert.equal(readCloudValue(key)[number].header['Invoice Due Date'],'2027-01-07');}finally{setCloudAccessToken('');}
+});

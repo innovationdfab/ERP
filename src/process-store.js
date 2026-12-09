@@ -107,9 +107,9 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
  }
  if(needsNumber){
   const number=await commitNumberedProcess(changes,expected,doc.module,schemas[doc.module].code,financialYear(doc.date),action);
-  doc.number=number;return doc;
+  doc.number=number;return doc.module==='Sales Invoice'?(exportCloudSnapshot()[sideKey(doc.module)]?.[number]||doc):doc;
  }
- await commitProcessChanges(changes,expected,action);return doc;
+ const confirmed=await commitProcessChanges(changes,expected,action);return ['Delivery Challan','Sales Invoice'].includes(doc.module)?(confirmed?.[sideKey(doc.module)]?.[doc.number]||doc):doc;
 }
 const openWorkOrder=doc=>doc?.module==='Work Order'&&!['REJECTED','COMPLETED','CLOSED','CANCELLED','TERMINATED','DELIVERED'].includes(String(doc.status||'').toUpperCase());
 export function findExistingJobWorkOrder(source,documents){
@@ -194,7 +194,7 @@ export async function forwardProcessDocument(doc,target,configs){
  const linksKey='dfab-workflow-links-v1',links=snapshot[linksKey]||[];
  if(links.some(l=>l.from===doc.module&&l.reference===doc.number&&l.to===target&&snapshot[sideKey(target)]?.[l.created]?.status!=='REJECTED'))throw new Error('A linked document already exists. Open Reservations to review or clean the saved link.');
  setChange(changes,expected,snapshot,linksKey,[...links,{from:doc.module,reference:doc.number,to:target,created:targetDoc.number,at:new Date().toISOString()}]);
- const number=await commitNumberedProcess(changes,expected,target,schemas[target]?.code||'DOC',financialYear(todayISO()),'handoff');targetDoc.number=number;pendingOpen={module:target,number,edit:true};return targetDoc;
+ const number=await commitNumberedProcess(changes,expected,target,schemas[target]?.code||'DOC',financialYear(todayISO()),'handoff');targetDoc.number=number;pendingOpen={module:target,number,edit:true};return target==='Sales Invoice'?(exportCloudSnapshot()[sideKey(target)]?.[number]||targetDoc):targetDoc;
 }
 export function allProcessDocuments(configs){return Object.keys(schemas).flatMap(name=>processDocuments(name,configs));}
 /** Integrity checks must include hidden QA and archived records, not just displayed rows. */

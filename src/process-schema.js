@@ -16,7 +16,7 @@ const raw = {
  'Material Request':['MR','Customer','MATERIAL REQUEST','Remarks|Work Order No.|PO Number',false],
  'Material Issue':['MI','Vendor','MATERIAL ISSUE|MATERIAL SCRAP','Departments|Remarks|Work Order No.|Project Name/Code|Sale Order No|PO Number',false],
  'Production Output':['OP','Customer','OUTPUT','Remarks|PO Number|Ref Work Order Number|Target Date|Next Task Assigned to',false],
- 'Outward QC':['OQ','Vendor','Outward QC',`${quality}|Stage|Weld Repair Drawing Number|Pipe Welding Drawing Number|Dispatch Date|MPT Test Date|Remarks`,false],
+ 'Outward QC':['OQ','Customer','Outward QC',`${quality}|Stage|Weld Repair Drawing Number|Pipe Welding Drawing Number|Dispatch Date|MPT Test Date|Remarks`,false],
  'Delivery Challan':['DC','Customer','DELIVERY CHALLAN','Consignee|Category|Approximate Goods Value|Tran Ref No|PO Number|MGP/Customer DC Number|Project Name|Eway Bill No|Vehicle No.|Transporter Name|Eway Bill Date|Valid Upto|Kind Attention|Remarks|Bill Of Loading/LR-RR No.|MGP/Customer Dc Date|PO Date|Managed By|Scope Of Work|C Number|A Number',true],
  'Sales Invoice':['SI','Customer','LOCAL|EXPORT',`Invoice Category|${shipping}|Credit Days|Due Date`,false,'Documents Upload'],
  'Purchase':['IP','Vendor','PURCHASE INVOICE','Order Remarks|Invoice No.|Invoice Date|Sale Order Number|Project Name|Approved By|Purchased By|Work Order Number',true],

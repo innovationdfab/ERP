@@ -94,7 +94,7 @@ function reportWriteFailure(key, error, confirmed=false) {
   cache.clear();
   for (const [savedKey, value] of committed.entries()) cache.set(savedKey, value);
   emit('erp-cloud-change', { type: 'rollback-unconfirmed' });
-  emit('erp-storage-error', `Database save failed for ${key}: ${error.message}`);
+  emit('erp-storage-error', error.confirmationPending?error.message:`Database save failed for ${key}: ${error.message}`);
 }
 
 function scheduleWrite(key, action) {
@@ -276,6 +276,85 @@ async function commitSections(changes,rpcName) {
   }
 }
 
+// Only the dispatch-to-invoice transactions use this recovery path. A receipt
+// lives in the existing document JSON, so confirmation does not depend on the
+// server returning byte-identical collections (triggers may normalize fields).
+const isRecoverableWrite=error=>error.uncertainWrite||error.status===408||error.status>=500||error.code==='57014'&&Boolean(error.status);
+function attachCommitReceipt(payload,base,type){
+ const key=`dfab-process-${type}`,receipt=globalThis.crypto.randomUUID();
+ const targets=Object.entries(payload[key]||{}).filter(([number,doc])=>doc?.module===type&&doc.number===number&&!sameConfirmedPayload(doc,base[key]?.[number]));
+ if(targets.length!==1)return null;
+ const [number,doc]=targets[0];
+ // Keep the receipt inside history: approval-only roles may change history,
+ // but cannot change arbitrary document fields.
+ const history=[...(doc.history||[])];
+ if(history.length)history[history.length-1]={...history[history.length-1],commitReceipt:receipt};
+ else history.push({action:'handoff',status:doc.status,at:new Date().toISOString(),commitReceipt:receipt});
+ payload[key][number]={...doc,history};
+ return {key,number,receipt,status:doc.status};
+}
+async function recoverProcessWrite({args,options,rpcName,payload,base,keys,receipt,revision,numbered,initialError}){
+ const label=numbered?'Invoice creation':receipt?.key==='dfab-process-Sales Invoice'?'Invoice save':'Challan approval';
+ const readOutcome=async()=>{
+  const rows=await rpc('erp_get_ui_state',{}, {accessToken:options.accessToken,timeoutMs:15000,storageKeys:keys});
+  assertSession(revision);
+  if(!Array.isArray(rows))throw new Error('Invalid transaction read-back.');
+  const actual=new Map(rows.map(row=>[row.storage_key,row.payload]));
+  if(receipt){
+   const matches=Object.entries(actual.get(receipt.key)||{}).filter(([number,doc])=>doc?.history?.at(-1)?.commitReceipt===receipt.receipt&&doc.status===receipt.status&&(numbered||number===receipt.number));
+   // A unique receipt written in the same atomic transaction proves the
+   // commit. Never guess a number based on the source or latest sequence.
+   if(matches.length===1&&matches[0][1].number===matches[0][0]&&(!numbered||numbered(matches[0][0]))&&keys.every(key=>actual.has(key)||payload[key]===null))return {state:'committed',actual,number:matches[0][0]};
+  }
+  if(!numbered&&keys.every(key=>sameConfirmedPayload(actual.get(key)??null,payload[key])))return {state:'committed',actual};
+  if(keys.every(key=>sameConfirmedPayload(actual.get(key)??null,base[key])))return {state:'unchanged'};
+  return {state:'changed'};
+ };
+ // A failed read is not evidence of a failed write. Check again, including
+ // after a retry response, before reporting an unresolved outcome.
+ const check=async()=>{
+  for(let attempt=0;attempt<3;attempt++){
+   assertSession(revision);
+   if(attempt)await new Promise(resolve=>setTimeout(resolve,attempt*750));
+   try{const result=await readOutcome();if(result.state!=='unchanged'||attempt===2)return result;}
+   catch(error){assertSession(revision);if(error.status===401||error.status===403)throw error;}
+  }
+  return {state:'unknown'};
+ };
+ emit('erp-approval-retry',{message:`${label}: response delayed. Checking the saved transaction…`});
+ let outcome=await check();
+ if(outcome.state==='committed')return outcome;
+ // Only a confirmed unchanged snapshot permits the identical CAS retry.
+ // The database lock and CAS protect against a late first commit.
+ if(outcome.state==='unchanged'){
+  assertSession(revision);
+  emit('erp-approval-retry',{message:`${label}: no commit found yet. Retrying once with the original snapshot…`});
+  try{const number=await rpc(rpcName,args,options);return {state:'success',number};}
+  catch(error){
+   outcome=await check();
+   if(outcome.state==='committed')return outcome;
+   // A definite server rejection after a definite cancellation is safe to surface.
+   if(initialError.code==='57014'&&outcome.state==='unchanged'&&!isRecoverableWrite(error))throw error;
+  }
+ }
+ throw Object.assign(new Error(`${label} outcome is uncertain. The database could not confirm this transaction. Reopen the saved record before retrying; no additional automatic write will be sent.`),{confirmationPending:true});
+}
+async function readConfirmedReceipt(receipt,number,keys,payload,token,revision){
+ if(!receipt)return null;
+ try{
+  const rows=await rpc('erp_get_ui_state',{}, {accessToken:token,timeoutMs:5000,storageKeys:keys});
+  assertSession(revision);
+  if(!Array.isArray(rows))return null;
+  const actual=new Map(rows.map(row=>[row.storage_key,row.payload]));
+  const saved=actual.get(receipt.key)?.[number];
+  if(saved?.history?.at(-1)?.commitReceipt===receipt.receipt&&saved.status===receipt.status&&keys.every(key=>actual.has(key)||payload[key]===null))return {actual};
+ }catch{assertSession(revision);}
+ return null;
+}
+function hydrateRecoveredSections(keys,payload,outcome){
+ for(const key of keys){const value=outcome?.actual?outcome.actual.get(key)??null:payload[key];cache.set(key,value);committed.set(key,value);}
+}
+
 /** Save process headers, lines and lineage together, using the edit snapshot. */
 export async function commitProcessChanges(changes, expected, action = 'save') {
   if (!initialized || !accessToken) throw new Error('Supabase session is not ready. Please log in again.');
@@ -298,53 +377,34 @@ export async function commitProcessChanges(changes, expected, action = 'save') {
     assertWriteAllowed();
     for (const key of keys) checkQueuedSnapshot(key, base[key]);
     try {
-      const args={p_changes:payload,p_expected:base,p_action:action};
       const challanApproval=action==='approve'&&keys.includes('dfab-process-Delivery Challan');
-      const options=challanApproval?{accessToken:token,timeoutMs:60000}:{accessToken:token};
+      const invoiceSave=['save','approve','handoff'].includes(action)&&keys.includes('dfab-process-Sales Invoice');
+      const recoverable=challanApproval||invoiceSave;
+      const receipt=recoverable?attachCommitReceipt(payload,base,challanApproval?'Delivery Challan':'Sales Invoice'):null;
+      const args={p_changes:payload,p_expected:base,p_action:action};
+      const options=recoverable?{accessToken:token,timeoutMs:60000}:{accessToken:token};
+      let outcome;
       try{await rpc('erp_commit_process',args,options);}
       catch(error){
-       if(!challanApproval)throw error;
-       // The server locks the organization and compares all expected sections
-       // before writing. Reuse exactly the same payload on a single retry.
-       const uncertain=e=>e.uncertainWrite||e.status===408||e.status>=500;
-       const cancelled=e=>e.code==='57014'&&e.status;
-       const readOutcome=async()=>{
-        const rows=await rpc('erp_get_ui_state',{}, {accessToken:token,timeoutMs:60000});
-        assertSession(revision);
-        if(!Array.isArray(rows))throw new Error('Invalid approval read-back.');
-        const actual=new Map(rows.map(row=>[row.storage_key,row.payload]));
-        if(keys.every(key=>sameConfirmedPayload(actual.get(key)??null,payload[key])))return 'committed';
-        if(keys.every(key=>sameConfirmedPayload(actual.get(key)??null,base[key])))return 'unchanged';
-        return 'changed';
-       };
-       if(!cancelled(error)&&!uncertain(error))throw error;
-       let outcome=cancelled(error)?'unchanged':await readOutcome().catch(()=> 'unknown');
-       if(outcome!=='committed'){
-        if(outcome!=='unchanged')throw new Error('Challan approval outcome is uncertain. Reload the record and check its saved status before retrying.');
-        assertSession(revision);
-        emit('erp-approval-retry',{message:'Approval response was delayed. Retrying once with the original document snapshot…'});
-        try{await rpc('erp_commit_process',args,options);}
-        catch(retryError){
-         // The first request may have committed while the retry waited for its
-         // lock. Reconcile even if the retry reports a snapshot conflict.
-         outcome=await readOutcome().catch(()=> 'unknown');
-         if(outcome!=='committed')throw new Error('Challan approval outcome is uncertain. Reload the record and check its saved status before retrying; the automatic retry has already been used.');
-        }
-       }
+       if(!recoverable||!isRecoverableWrite(error))throw error;
+       outcome=await recoverProcessWrite({args,options,rpcName:'erp_commit_process',payload,base,keys,receipt,revision,numbered:null,initialError:error});
       }
+      assertSession(revision);
+      if(receipt&&!outcome?.actual)outcome=await readConfirmedReceipt(receipt,receipt.number,keys,payload,token,revision);
+      assertSession(revision);
+      hydrateRecoveredSections(keys,payload,outcome);
     } catch (error) {
       if (!isMissingIntegrityRpc(error,'erp_commit_process')) throw error;
       throw new Error('Atomic process saving is unavailable. Apply supabase/DFAB_PROCESS_UPGRADE.sql before saving.');
     }
-    assertSession(revision);
-    for (const key of keys) { cache.set(key,payload[key]); committed.set(key,payload[key]); }
     emit('erp-cloud-change',{type:'process-commit'});
     emit('erp-storage-saved',{key:keys.join(', ')});
     const processKey=keys.find(k=>k.startsWith('dfab-process-')&&!k.startsWith('dfab-process-payments')&&JSON.stringify(base[k])!==JSON.stringify(payload[k]));
-    emit('erp-operation-feedback',{title:confirmedOperation(action,base[processKey],payload[processKey])});
+    emit('erp-operation-feedback',{title:confirmedOperation(action,base[processKey],committedPayload(processKey))});
+    return Object.fromEntries(keys.map(key=>[key,committedPayload(key)]));
   });
   writeQueue = operation;
-  try { await operation; }
+  try { return await operation; }
   catch (error) {
     if (revision === sessionRevision && !(error instanceof QueuedChangeConflict) && !writeErrors.length) reportWriteFailure('erp_commit_process',error,true);
     throw error;
@@ -364,20 +424,25 @@ export async function commitNumberedProcess(changes, expected, type, prefix, yea
  const operation=writeQueue.catch(()=>undefined).then(async()=>{
   assertSession(revision);assertWriteAllowed();
   for(const key of keys)checkQueuedSnapshot(key,base[key]);
-  let number;
+  let number,outcome;
+  const invoice=type==='Sales Invoice';
+  const receipt=invoice?attachCommitReceipt(payload,base,type):null;
+  const validNumber=value=>typeof value==='string'&&value.startsWith(`${prefix}/${year}/`)&&/^\d{5,}$/.test(value.slice(`${prefix}/${year}/`.length));
+  const args={p_document_type:type,p_prefix:prefix,p_financial_year:year,p_changes:payload,p_expected:base,p_action:action};
+  const options=invoice?{accessToken:token,timeoutMs:60000}:{accessToken:token};
   try{
-   number=await rpc('erp_commit_process_numbered',{
-    p_document_type:type,p_prefix:prefix,p_financial_year:year,
-    p_changes:payload,p_expected:base,p_action:action
-   },{accessToken:token});
+   number=await rpc('erp_commit_process_numbered',args,options);
   }catch(error){
    if(isMissingIntegrityRpc(error,'erp_commit_process_numbered'))throw new Error('Atomic numbering is unavailable. Apply supabase/migrations/20261208_atomic_process_numbers.sql before creating new documents.');
-   throw error;
+   if(!invoice||!isRecoverableWrite(error))throw error;
+   outcome=await recoverProcessWrite({args,options,rpcName:'erp_commit_process_numbered',payload,base,keys,receipt,revision,numbered:validNumber,initialError:error});number=outcome.number;
   }
-  if(typeof number!=='string'||!number.startsWith(`${prefix}/${year}/`)||!/^\d{5,}$/.test(number.slice(`${prefix}/${year}/`.length)))throw new Error('Supabase returned an invalid document number. Reload to reconcile the saved record.');
+  if(!validNumber(number))throw new Error('Supabase returned an invalid document number. Reload to reconcile the saved record.');
   assertSession(revision);
   const materialized=JSON.parse(JSON.stringify(payload).replaceAll('__ERP_PENDING_NUMBER__',number));
-  for(const key of keys){cache.set(key,materialized[key]);committed.set(key,materialized[key]);}
+  if(receipt&&!outcome?.actual)outcome=await readConfirmedReceipt(receipt,number,keys,materialized,token,revision);
+  assertSession(revision);
+  hydrateRecoveredSections(keys,materialized,outcome);
   emit('erp-cloud-change',{type:'process-commit'});
   emit('erp-storage-saved',{key:keys.join(', ')});
   emit('erp-operation-feedback',{title:'Created'});

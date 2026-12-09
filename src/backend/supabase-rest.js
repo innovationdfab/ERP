@@ -230,11 +230,12 @@ export async function deleteRows(table, filterQuery, options = {}) {
   });
 }
 
-/** @param {{accessToken?: string, timeoutMs?: number}} [options] */
+/** @param {{accessToken?: string, timeoutMs?: number, storageKeys?: string[]}} [options] */
 export async function rpc(functionName, args = {}, options = {}) {
-  const { accessToken, timeoutMs } = options;
+  const { accessToken, timeoutMs, storageKeys } = options;
   if (!/^[a-z0-9_]+$/i.test(functionName)) throw new Error('Invalid function name.');
-  return request(`/rest/v1/rpc/${functionName}`, {
+  const filter=functionName==='erp_get_ui_state'&&storageKeys?.length?`?storage_key=${encodeURIComponent(`in.(${storageKeys.map(key=>JSON.stringify(key)).join(',')})`)}`:'';
+  return request(`/rest/v1/rpc/${functionName}${filter}`, {
     method: 'POST',
     headers: headers(accessToken),
     body: JSON.stringify(args),
