@@ -34,7 +34,7 @@ export function releaseRequiredFields(doc){
 export function validateDocument(doc,{draft=false}={}){
  if(!validDate(doc.date))return 'Enter a valid document date.';
  if(!draft){const missing=releaseRequiredFields(doc);if(missing.length)return `Assign or complete required fields before release: ${missing.join(', ')}.`;}
- if(!doc.party?.trim()&&Boolean(schemas[doc.module]?.party))return 'Select the customer, prospect, vendor or supplier.';
+ if(!doc.party?.trim()&&Boolean(schemas[doc.module]?.party))return doc.module==='Delivery Challan'?'Select the customer from Masters. A Delivery Challan does not require a vendor.':'Select the customer, prospect, vendor or supplier.';
  if(!draft&&(!doc.assignment?.user?.trim()||!doc.assignment?.department||!doc.assignment?.due))return 'Assign the next task to a user and department with a target date.';
  if(!draft&&doc.assignment.due<doc.date)return 'Target date cannot be before the document date.';
  if(!draft){const required={'Sales Orders':['Customer PO Dt.','C Number','A Number'],'GRN':['Supplier Invoice No.','Supplier Invoice Dt.','PO Ref. Dt.','Work Order No'],'Proforma Invoice':['Advance Payment Amount'],'Inward Quality Rejection':['Supplier Invoice No.','Supplier Invoice Dt.']};for(const label of required[doc.module]||[])if(!String(doc.header?.[label]??'').trim())return `${label} is required before release.`;}

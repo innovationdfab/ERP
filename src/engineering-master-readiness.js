@@ -11,6 +11,13 @@ export function routeOperationsIssue(lines){
  }
  return '';
 }
+// Require complete engineering information on new submissions/approvals only.
+// Existing approved legacy operation loading keeps its established compatibility rules.
+export function routeApprovalIssue(lines){
+ const issue=routeOperationsIssue(lines);if(issue)return issue;
+ for(const [i,line] of lines.entries())if(!text(line.workCenter))return `Operation ${i+1}: enter the actual work centre.`;
+ return '';
+}
 export function bomMasterIssue(form,lines,products){
  if(!positive(form?.qty))return 'BOM quantity must be greater than zero.';
  if(!Array.isArray(lines)||!lines.length)return 'Add verified raw-material components before approval.';

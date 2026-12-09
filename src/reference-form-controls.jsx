@@ -25,7 +25,8 @@ function readReferenceAttachment(file) {
 }
 
 export function ReferenceField({field,value,onChange,Suggest}) {
-  const {label,key,type,options,required}=field;
+  const {label,key,type,options}=field;
+  const required=field.required||label==='Target Date'||label==='Task target date'||label==='Next Task Assigned to'||label==='Next responsible user';
   if(label==='Next Task Assigned to'||label==='Next responsible user')return <ResponsibleUserSelect label={label} value={value||''} required={required!==false} onChange={selected=>onChange(key,selected)}/>;
   return <label>
     <span className={required?'transaction-required':undefined}>{label}</span>
