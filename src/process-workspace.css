@@ -76,3 +76,8 @@
 .process-fetch-dialog .process-fetch-footer{flex-wrap:wrap}
 .process-fetch-dialog .process-fetch-footer>span{flex:1 1 240px}
 .process-fetch-dialog footer{position:sticky;bottom:0;background:#fff;padding-top:8px;z-index:1}
+
+/* Dispatch actions remain visibly busy until the database confirms the outcome. */
+.dispatch-action-spinner{animation:dfab-dispatch-spin 1s linear infinite;}
+@keyframes dfab-dispatch-spin{to{transform:rotate(360deg);}}
+@media(prefers-reduced-motion:reduce){.dispatch-action-spinner{animation:none;}}

@@ -1,5 +1,4 @@
 import {documentInvoiceDueDate} from './invoice-due-date.js';
-import {partyMasterOptions} from './party-master.js';
 import {readStored,todayISO} from './erp-utils.js';
 import {explodePurchaseIndent} from './purchase-indent-bom.js';
 import {schemas,nextStages,OWNERS} from './process-schema.js';
@@ -212,8 +211,8 @@ export function withChallanCustomer(doc,documents){
  const order=challanSalesOrder(doc,documents);
  // The SQL release guard reads references, while the UI can use source.
  const qcReference=doc.source?.module==='Outward QC'?{'Outward QC':doc.source.number}:{};
- const customerHeader={...doc.header,Customer:order?.party};delete customerHeader.Vendor;
- return {...doc,...(order?.party?.trim()?{party:order.party,header:customerHeader}:{}),references:{...doc.references,...qcReference,...(order?.party?.trim()?{'Sales Orders':order.number}:{})}};
+ const customerHeader={...doc.header,Customer:order?.party?.trim()?order.party:''};delete customerHeader.Vendor;
+ return {...doc,party:order?.party?.trim()?order.party:'',header:customerHeader,references:{...doc.references,...qcReference,...(order?.party?.trim()?{'Sales Orders':order.number}:{})}};
 }
 export function applyFetch(target,source,selection,documents){
  if(target.module==='Sales Invoice'&&source?.module==='Delivery Challan')source=withChallanCustomer(source,documents);
@@ -226,7 +225,6 @@ export function applyFetch(target,source,selection,documents){
  const existingOrder=qcChallan?challanSalesOrder(target,documents):null;
  if(existingOrder&&!challanOrder)throw new Error('The selected Outward QC has no verified Sales Order link. Select the passed QC for this Challan.');
  if(existingOrder&&challanOrder&&existingOrder.number!==challanOrder.number)throw new Error('This Outward QC belongs to a different Sales Order. Select QC for the current job.');
- const customerOptions=qcChallan?partyMasterOptions('Customer'):[];
  const sourceParty=qcChallan?(challanOrder?.party||''):source.party;
  const previous=target.fetch&&documents.find(d=>sameSource(target,d));
  const ownedHeaders=target.fetch?.headerValues||(previous?mappedHeaders(target.module,previous,documents).values:{});
@@ -246,12 +244,12 @@ export function applyFetch(target,source,selection,documents){
  for(const [field,value]of Object.entries(ownedHeaders))if(header[field]===value)delete header[field];
  const mapped=mappedHeaders(target.module,source,documents);
  for(const [field,value]of Object.entries(mapped.values))if(mapped.forced.has(field)||header[field]===undefined||header[field]===''){header[field]=value;headerValues[field]=value;}
- const matchingParty=sourceUsesSameParty(source,target.module),order=documents.find(d=>d.module==='Sales Orders'&&d.number===source.references?.['Sales Orders']),party=qcChallan?(sourceParty||(customerOptions.includes(target.party)?target.party:'')):matchingParty?source.party:target.party||(!supplierModules.has(target.module)?order?.party||'':'');
+ const matchingParty=sourceUsesSameParty(source,target.module),order=documents.find(d=>d.module==='Sales Orders'&&d.number===source.references?.['Sales Orders']),party=qcChallan?sourceParty:matchingParty?source.party:target.party||(!supplierModules.has(target.module)?order?.party||'':'');
  const assignment={...target.assignment};
  if(!target.number&&target.flow!==source.flow&&!assignment.user&&!assignment.due&&!assignment.instructions&&assignment.department===(OWNERS[nextStages(target)[0]]||''))assignment.department=OWNERS[nextStages({...target,flow:source.flow})[0]]||'';
  const context={...source.context,...Object.fromEntries(['Project Name','Project Name/Code','PO Number','Buyer PO No.','Currency Type','Terms of payment','Payment Terms'].map(k=>[k,source.header?.[k]||source.context?.[k]]).filter(([,v])=>v))};
  const result={...target,defaultCurrency:false,context,assignment,status:'DRAFT',flow:source.flow,party,header,lines,source:{module:source.module,number:source.number},root:source.root||{module:source.module,number:source.number},references:{...source.references,[source.module]:source.number,...(challanOrder?{'Sales Orders':challanOrder.number}:{})},assignedTo:structuredClone(source.assignment),fetch:{version:2,at:new Date().toISOString(),headerValues,...(matchingParty?{partyValue:party}:{})}};
- if(qcChallan&&challanOrder){result.header={...result.header,Customer:party};delete result.header.Vendor;}
+ if(qcChallan){result.header={...result.header,Customer:party};delete result.header.Vendor;}
  delete result.legacy;delete result.legacyRow;
  const commercial=new Set(['Sales Enquiries','Sales Quotations','Sales Orders','Delivery Challan','Sales Invoice','Proforma Invoice','Sales Return','Credit Note']);
  if(commercial.has(target.module)){
@@ -316,6 +314,30 @@ export function prepareChallanQcLink(original,fetched,documents){
  const result={...fetched,lines,charges:original.charges||[],adjustment:original.adjustment,fetch:{...fetched.fetch,...(original.fetch?.financial?{financial:original.fetch.financial}:{})}};
  result.total=documentAmounts(result).gross;
  return result;
+}
+/** Match an existing SO-based Challan to a single passed QC without guessing by party or product alone. */
+export function matchingChallanQcLink(original,documents,visibleQc=documents){
+ const order=challanSalesOrder(original,documents);
+ if(original.module!=='Delivery Challan'||!original.number||!order)return {issue:'No verified Sales Order is linked. Use Fetch to select its passed Outward QC.'};
+ const lines=(original.lines||[]).filter(l=>String(l.code||l.description||'').trim());
+ if(!lines.length)return {issue:'No saved Challan items to match. Use Fetch to select passed QC items.'};
+ const matched=[];
+ for(const qc of visibleQc){
+  if(qc.module!=='Outward QC'||fetchSourceIssue(qc,'Delivery Challan')||challanSalesOrder(qc,documents)?.number!==order.number)continue;
+  const available=fetchAvailability(qc,'Delivery Challan',documents,original.number),selection={};
+  let valid=true;
+  for(const line of lines){
+   // SO-origin lines must trace to the exact original sales-order line.
+   const scope=invoiceLineScope(original,line,documents);
+   if(!scope){valid=false;break;}
+   const candidates=available.filter(a=>!Object.hasOwn(selection,a.line.id)&&a.line.code===line.code&&a.line.uom===line.uom&&invoiceLineScope(qc,a.line,documents)?.key===scope.key&&Number(line.quantity)>0&&Number(line.quantity)<=a.pending+0.000001);
+   if(candidates.length!==1){valid=false;break;}
+   selection[candidates[0].line.id]=String(line.quantity);
+  }
+  if(!valid)continue;
+  try{matched.push(prepareChallanQcLink(original,applyFetch(original,qc,selection,documents),documents));}catch{/* Explicit Fetch is required for ambiguous or changed lines. */}
+ }
+ return matched.length===1?{document:matched[0]}:{issue:matched.length?'Multiple passed QC records match this Challan. Select the correct one in Fetch.':'No single passed QC has the matching available Sales Order lines and quantities. Select the correct inspection in Fetch.'};
 }
 export function validateFetchedDocument(doc,documents){
  if(doc.module==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.source?.module)){

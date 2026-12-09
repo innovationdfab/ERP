@@ -30,7 +30,7 @@ test('Challan asks for a customer, never a vendor; purchasing requirements remai
  assert.equal(schemas['Purchase Orders'].party,'Vendor');
  const draft={module:'Delivery Challan',party:'',date:'2026-12-09'};
  assert.match(validateDocument(draft,{draft:true}),/Select the customer from Masters/);
- assert.match(read('src/process-workspace.jsx'),/label=\{schema.party\} required=\{title==='Delivery Challan'\}/);
+ assert.match(read('src/process-workspace.jsx'),/label=\{title==='Delivery Challan'\?'Customer':schema.party\} required=\{title==='Delivery Challan'\}/);
  assert.match(read('src/reference-forms.js'),/'Delivery Challan':\['Customer'/);
 });
 test('responsible user and target date have visible required markers in shared and reference forms',()=>{

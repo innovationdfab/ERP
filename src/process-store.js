@@ -159,6 +159,7 @@ export async function forwardProcessDocument(doc,target,configs){
   if(linked.length>1)throw new Error('Multiple linked invoices exist. Open the Sales Invoice register and review the existing records.');
   if(linked.length===1){pendingOpen={module:target,number:linked[0].number};return linked[0];}
  }
+ if(target==='Delivery Challan'&&doc.module!=='Outward QC')throw new Error('Create a Delivery Challan from passed Outward QC. Existing Sales Order Challans can be linked to their matching QC.');
  const issue=canForward(doc,target);if(issue)throw new Error(issue);
  if(target==='Work Order'&&['Inward QC','Outward QC','Inward Quality'].includes(doc.module)){
   const existingJob=findExistingJobWorkOrder(doc,allTransactionDocuments(configs));

@@ -172,3 +172,19 @@ test('legacy SO Number punctuation still resolves the customer, not vendor',()=>
  const {dc,qc,so,documents}=fixture();const old={...dc,source:undefined,references:{},root:undefined,header:{'Sales Order No.':so.number,Vendor:qc.party}};
  assert.equal(withChallanCustomer(old,documents).party,so.party);assert.equal(withChallanCustomer(old,documents).header.Vendor,undefined);
 });
+
+test('FR22 matching QC repairs only the exact Sales Order line and keeps the original Challan commercial values',async()=>{
+ const {matchingChallanQcLink}=await import('../src/process-fetch.js');
+ const {dc,qc,so,documents}=fixture();
+ const result=matchingChallanQcLink(dc,documents);
+ assert.ok(result.document,result.issue);assert.equal(result.document.number,dc.number);assert.equal(result.document.party,so.party);assert.equal(result.document.source.number,qc.number);assert.equal(result.document.lines[0].id,dc.lines[0].id);assert.equal(result.document.lines[0].rate,dc.lines[0].rate);assert.equal(result.document.header['Due Date'],dc.header['Due Date']);
+ assert.equal(validateFetchedDocument(result.document,documents),'');
+ const ambiguous={...qc,number:'OQ/OTHER'};assert.match(matchingChallanQcLink(dc,[...documents,ambiguous]).issue,/Multiple/);
+ const wrongLine={...qc,lines:[{...qc.lines[0],sourceLineId:'nonexistent'}]};assert.match(matchingChallanQcLink(dc,[...documents.filter(d=>d!==qc),wrongLine]).issue,/No single/);
+ assert.match(matchingChallanQcLink(dc,documents,[]).issue,/No single/);
+ const unrelated={...qc,number:'OQ/UNRELATED',references:{'Sales Orders':'SO/OTHER'}};assert.equal(matchingChallanQcLink(dc,[...documents,unrelated]).document.source.number,qc.number);
+});
+test('FR22 unverified old vendor/customer values cannot survive the Challan normalization',()=>{
+ const {dc}=fixture();const bad={...dc,source:undefined,references:{},header:{Vendor:dc.party,Customer:'Manual customer','Due Date':'2027-01-07'}};
+ const normalized=withChallanCustomer(bad,[]);assert.equal(normalized.party,'');assert.equal(normalized.header.Customer,'');assert.equal(normalized.header.Vendor,undefined);assert.equal(normalized.header['Due Date'],'2027-01-07');
+});

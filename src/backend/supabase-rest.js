@@ -230,17 +230,28 @@ export async function deleteRows(table, filterQuery, options = {}) {
   });
 }
 
-/** @param {{accessToken?: string, timeoutMs?: number, storageKeys?: string[]}} [options] */
+/** @param {{accessToken?: string, timeoutMs?: number, storageKeys?: string[], dispatchTimeout?: boolean}} [options] */
 export async function rpc(functionName, args = {}, options = {}) {
-  const { accessToken, timeoutMs, storageKeys } = options;
+  const { accessToken, timeoutMs, storageKeys, dispatchTimeout } = options;
   if (!/^[a-z0-9_]+$/i.test(functionName)) throw new Error('Invalid function name.');
   const filter=functionName==='erp_get_ui_state'&&storageKeys?.length?`?storage_key=${encodeURIComponent(`in.(${storageKeys.map(key=>JSON.stringify(key)).join(',')})`)}`:'';
-  return request(`/rest/v1/rpc/${functionName}${filter}`, {
+  const send=name=>request(`/rest/v1/rpc/${name}${filter}`, {
     method: 'POST',
     headers: headers(accessToken),
     body: JSON.stringify(args),
     ...(timeoutMs?{timeoutMs}:{}),
   });
+  // The optional FR22 wrappers have a function-specific server timeout. They
+  // delegate to the original secured RPCs; no other ERP request is rerouted.
+  const scoped=dispatchTimeout?({erp_commit_process:'erp_commit_dispatch_fr22',erp_commit_process_numbered:'erp_commit_dispatch_numbered_fr22'})[functionName]:undefined;
+  if(!scoped)return send(functionName);
+  try{return await send(scoped);}
+  catch(error){
+    // A missing schema-cache signature proves the wrapper never executed.
+    // Do NOT retry through another endpoint on a network error/timeout.
+    if(error.status===404&&error.code==='PGRST202')return send(functionName);
+    throw error;
+  }
 }
 
 /** Supabase Edge Functions run with a server-side service key; never expose it in Vite. */

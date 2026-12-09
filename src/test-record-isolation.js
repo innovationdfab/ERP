@@ -118,6 +118,16 @@ export function testRecordInventory(snapshot=exportCloudSnapshot()){
   return records;
 }
 /** Atomic compare-and-swap; never rewrites or deletes real customer/document rows. */
+// Exact, user-identified go-live cleanup list. This never matches a prefix or a party name.
+export const GO_LIVE_TEST_RECORDS=Object.freeze([
+ ...['00003','00004','00005','00006'].map(n=>({module:'Delivery Challan',number:`DC/26-27/${n}`})),
+ {module:'Route Cards',number:'RC/26-27/00004'},
+ ...['00004','00005','00006'].map(n=>({module:'Sales Orders',number:`SO/26-27/${n}`}))
+]);
+export function goLiveArchiveSelection(inventory){
+ const matches=GO_LIVE_TEST_RECORDS.map(target=>({ ...target,records:inventory.filter(item=>['dfab-process-','dfab-erp-'].some(prefix=>item.id===`${prefix}${target.module}::${target.number}`))}));
+ return {matches,missing:matches.filter(item=>!item.records.length),pending:matches.flatMap(item=>item.records.filter(record=>!record.archived))};
+}
 export async function updateTestRecord(id,patch,actor='Admin'){
   if(!adminCanInclude)throw new Error('Administrator access required.');
   if(!id||!patch||!Object.keys(patch).every(key=>['is_test','archived'].includes(key)))throw new Error('Invalid test-record change.');

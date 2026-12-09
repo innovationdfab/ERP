@@ -90,14 +90,14 @@ test('empty route cannot proceed to output; valid completed operations with pass
  const loaded=routeEditor.loadRouteMasterOperations({...d,header:{'Master Route Card No':'TEST-MASTER',Revision:'R02'}},fixtureMasters,fixtureDetails);assert.match(rules.canForward(loaded,'Production Output'),/Complete all operations/);
  const completed={...loaded,operations:loaded.operations.map(o=>({...o,status:'Completed',quantity:'2',qcStatus:'Passed'}))};assert.equal(rules.canForward(completed,'Production Output'),'');
 });
-test('outward QC to Delivery Challan uses the linked sales customer, not a supplier; unknown customer leaves a manual selection',()=>{
+test('outward QC to Delivery Challan uses the linked sales customer, not a supplier; unknown customer cannot be substituted manually',()=>{
  setCloudAccessToken('test-route-challan');try{
   writeCloudValue('dfab-erp-customers-v2',[['C1','Customer A']]);writeCloudValue('dfab-erp-vendors-v2',[['V1','Supplier X']]);
   const so={...store.freshDocument('Sales Orders'),number:'SO/TEST',party:'Customer A',status:'APPROVED',lines:document().lines};
   const qc={...store.freshDocument('Outward QC'),number:'OQ/TEST',party:'Supplier X',status:'PASSED',inspection:{result:'Passed'},references:{'Sales Orders':so.number},lines:so.lines};
   const selection={[qc.lines[0].id]:'2'};const dc=applyFetch(store.freshDocument('Delivery Challan'),qc,selection,[so,qc]);assert.equal(dc.party,'Customer A');assert.equal(dc.lines[0].quantity,'2');
   const noOrder={...qc,references:{}};assert.equal(applyFetch(store.freshDocument('Delivery Challan'),noOrder,selection,[noOrder]).party,'');
-  const chosen={...store.freshDocument('Delivery Challan'),party:'Customer A'};assert.equal(applyFetch(chosen,noOrder,selection,[noOrder]).party,'Customer A');assert.equal(schema.schemas['Purchase Orders'].party,'Vendor');
+  const chosen={...store.freshDocument('Delivery Challan'),party:'Customer A'};assert.equal(applyFetch(chosen,noOrder,selection,[noOrder]).party,'');assert.equal(schema.schemas['Purchase Orders'].party,'Vendor');
  }finally{setCloudAccessToken('');}
 });
 

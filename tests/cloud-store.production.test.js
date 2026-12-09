@@ -176,7 +176,7 @@ test('process numbers require an active session and use the authenticated number
 test('Challan approval timeout reconciles a confirmed commit without sending a duplicate write',async()=>{
  const key='dfab-process-Delivery Challan',initial={[key]:{DC1:{status:'APPROVAL PENDING'}}},next={DC1:{status:'APPROVED',header:{a:1,b:2}}};
  const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
- globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;assert.equal(options.timeoutMs,60000);mock.saved.set(key,{DC1:{header:{b:2,a:1},status:'APPROVED'}});throw Object.assign(Error('Timed out after commit'),{uncertainWrite:true});}return original(name,args,options);};
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;assert.equal(options.timeoutMs,120000);mock.saved.set(key,{DC1:{header:{b:2,a:1},status:'APPROVED'}});throw Object.assign(Error('Timed out after commit'),{uncertainWrite:true});}return original(name,args,options);};
  try{await commitProcessChanges({[key]:next},initial,'approve');assert.equal(writes,1);assert.deepEqual(readCloudValue(key),next);}finally{setCloudAccessToken('');}
 });
 test('unconfirmed Challan approval retries once against unchanged snapshot then remains locked',async()=>{
@@ -247,4 +247,21 @@ test('successful Challan commit refreshes authoritative normalized fields for th
  const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
  globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;const result=await original(name,args,options);const saved=mock.saved.get(key)[number];mock.saved.set(key,{[number]:{...saved,header:{...saved.header,'Invoice Due Date':'2027-01-07'}}});return result;}return original(name,args,options);};
  try{await commitProcessChanges({[key]:{[number]:{...old,status:'APPROVED'}}},initial,'approve');assert.equal(writes,1);assert.equal(readCloudValue(key)[number].header['Invoice Due Date'],'2027-01-07');}finally{setCloudAccessToken('');}
+});
+
+test('FR22 recognizes a committed invoice even when the first read sees another change and its receipt is no longer the final history entry',async()=>{
+ const key='dfab-process-Sales Invoice',number='SI/26-27/00099',old={module:'Sales Invoice',number,status:'DRAFT',history:[]};const initial={[key]:{[number]:old}};
+ const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0,reads=0,submitted;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{
+  if(name==='erp_commit_process'){writes++;assert.equal(options.timeoutMs,120000);submitted=args.p_changes[key][number];throw Object.assign(Error('Failed to fetch'),{uncertainWrite:true});}
+  if(name==='erp_get_ui_state'&&++reads===1)mock.saved.set(key,{[number]:{...old,header:{normalized:'yes'}}});
+  else if(name==='erp_get_ui_state')mock.saved.set(key,{[number]:{...submitted,history:[...submitted.history,{action:'audit'}]}});
+  return original(name,args,options);
+ };
+ try{await commitProcessChanges({[key]:{[number]:{...old,status:'RELEASED'}}},initial,'save');assert.equal(writes,1);assert.equal(readCloudValue(key)[number].status,'RELEASED');}finally{setCloudAccessToken('');}
+});
+test('FR22 QC link save reconciles a lost response instead of reporting a failed save',async()=>{
+ const key='dfab-process-Delivery Challan',number='DC/26-27/00099',old={module:'Delivery Challan',number,status:'DRAFT',history:[]};const initial={[key]:{[number]:old}};const mock=createRpc(initial);await initializeCloudStore('test-jwt');const original=globalThis.__erpProductionTestRpc;let writes=0;
+ globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process'){writes++;assert.equal(options.timeoutMs,120000);mock.saved.set(key,args.p_changes[key]);throw Object.assign(Error('Failed to fetch'),{uncertainWrite:true});}return original(name,args,options);};
+ try{await commitProcessChanges({[key]:{[number]:{...old,source:{module:'Outward QC',number:'OQ/TEST'}}}},initial,'save');assert.equal(writes,1);assert.equal(readCloudValue(key)[number].source.number,'OQ/TEST');}finally{setCloudAccessToken('');}
 });

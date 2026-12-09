@@ -279,6 +279,8 @@ async function commitSections(changes,rpcName) {
 // Only the dispatch-to-invoice transactions use this recovery path. A receipt
 // lives in the existing document JSON, so confirmation does not depend on the
 // server returning byte-identical collections (triggers may normalize fields).
+const DISPATCH_WRITE_TIMEOUT_MS=120000;
+const DISPATCH_CONFIRM_READ_TIMEOUT_MS=30000;
 const isRecoverableWrite=error=>error.uncertainWrite||error.status===408||error.status>=500||error.code==='57014'&&Boolean(error.status);
 function attachCommitReceipt(payload,base,type){
  const key=`dfab-process-${type}`,receipt=globalThis.crypto.randomUUID();
@@ -294,14 +296,14 @@ function attachCommitReceipt(payload,base,type){
  return {key,number,receipt,status:doc.status};
 }
 async function recoverProcessWrite({args,options,rpcName,payload,base,keys,receipt,revision,numbered,initialError}){
- const label=numbered?'Invoice creation':receipt?.key==='dfab-process-Sales Invoice'?'Invoice save':'Challan approval';
+ const label=receipt?.key==='dfab-process-Delivery Challan'?(numbered?'Challan creation':'Challan save/approval'):numbered?'Invoice creation':receipt?.key==='dfab-process-Sales Invoice'?'Invoice save':'Challan approval';
  const readOutcome=async()=>{
-  const rows=await rpc('erp_get_ui_state',{}, {accessToken:options.accessToken,timeoutMs:15000,storageKeys:keys});
+  const rows=await rpc('erp_get_ui_state',{}, {accessToken:options.accessToken,timeoutMs:DISPATCH_CONFIRM_READ_TIMEOUT_MS,storageKeys:keys});
   assertSession(revision);
   if(!Array.isArray(rows))throw new Error('Invalid transaction read-back.');
   const actual=new Map(rows.map(row=>[row.storage_key,row.payload]));
   if(receipt){
-   const matches=Object.entries(actual.get(receipt.key)||{}).filter(([number,doc])=>doc?.history?.at(-1)?.commitReceipt===receipt.receipt&&doc.status===receipt.status&&(numbered||number===receipt.number));
+   const matches=Object.entries(actual.get(receipt.key)||{}).filter(([number,doc])=>doc?.history?.some(entry=>entry.commitReceipt===receipt.receipt)&&String(doc.status).trim().toUpperCase()===String(receipt.status).trim().toUpperCase()&&(numbered||number===receipt.number));
    // A unique receipt written in the same atomic transaction proves the
    // commit. Never guess a number based on the source or latest sequence.
    if(matches.length===1&&matches[0][1].number===matches[0][0]&&(!numbered||numbered(matches[0][0]))&&keys.every(key=>actual.has(key)||payload[key]===null))return {state:'committed',actual,number:matches[0][0]};
@@ -316,7 +318,7 @@ async function recoverProcessWrite({args,options,rpcName,payload,base,keys,recei
   for(let attempt=0;attempt<3;attempt++){
    assertSession(revision);
    if(attempt)await new Promise(resolve=>setTimeout(resolve,attempt*750));
-   try{const result=await readOutcome();if(result.state!=='unchanged'||attempt===2)return result;}
+   try{const result=await readOutcome();if(result.state==='committed'||attempt===2)return result;}
    catch(error){assertSession(revision);if(error.status===401||error.status===403)throw error;}
   }
   return {state:'unknown'};
@@ -342,12 +344,12 @@ async function recoverProcessWrite({args,options,rpcName,payload,base,keys,recei
 async function readConfirmedReceipt(receipt,number,keys,payload,token,revision){
  if(!receipt)return null;
  try{
-  const rows=await rpc('erp_get_ui_state',{}, {accessToken:token,timeoutMs:5000,storageKeys:keys});
+  const rows=await rpc('erp_get_ui_state',{}, {accessToken:token,timeoutMs:DISPATCH_CONFIRM_READ_TIMEOUT_MS,storageKeys:keys});
   assertSession(revision);
   if(!Array.isArray(rows))return null;
   const actual=new Map(rows.map(row=>[row.storage_key,row.payload]));
   const saved=actual.get(receipt.key)?.[number];
-  if(saved?.history?.at(-1)?.commitReceipt===receipt.receipt&&saved.status===receipt.status&&keys.every(key=>actual.has(key)||payload[key]===null))return {actual};
+  if(saved?.history?.some(entry=>entry.commitReceipt===receipt.receipt)&&String(saved.status).trim().toUpperCase()===String(receipt.status).trim().toUpperCase()&&keys.every(key=>actual.has(key)||payload[key]===null))return {actual};
  }catch{assertSession(revision);}
  return null;
 }
@@ -377,12 +379,12 @@ export async function commitProcessChanges(changes, expected, action = 'save') {
     assertWriteAllowed();
     for (const key of keys) checkQueuedSnapshot(key, base[key]);
     try {
-      const challanApproval=action==='approve'&&keys.includes('dfab-process-Delivery Challan');
-      const invoiceSave=['save','approve','handoff'].includes(action)&&keys.includes('dfab-process-Sales Invoice');
+      const challanApproval=['save','approve','handoff'].includes(action)&&keys.includes('dfab-process-Delivery Challan')&& !sameConfirmedPayload(payload['dfab-process-Delivery Challan'],base['dfab-process-Delivery Challan']);
+      const invoiceSave=['save','approve','handoff'].includes(action)&&keys.includes('dfab-process-Sales Invoice')&&!sameConfirmedPayload(payload['dfab-process-Sales Invoice'],base['dfab-process-Sales Invoice']);
       const recoverable=challanApproval||invoiceSave;
       const receipt=recoverable?attachCommitReceipt(payload,base,challanApproval?'Delivery Challan':'Sales Invoice'):null;
       const args={p_changes:payload,p_expected:base,p_action:action};
-      const options=recoverable?{accessToken:token,timeoutMs:60000}:{accessToken:token};
+      const options=recoverable?{accessToken:token,timeoutMs:DISPATCH_WRITE_TIMEOUT_MS,dispatchTimeout:true}:{accessToken:token};
       let outcome;
       try{await rpc('erp_commit_process',args,options);}
       catch(error){
@@ -425,11 +427,11 @@ export async function commitNumberedProcess(changes, expected, type, prefix, yea
   assertSession(revision);assertWriteAllowed();
   for(const key of keys)checkQueuedSnapshot(key,base[key]);
   let number,outcome;
-  const invoice=type==='Sales Invoice';
+  const invoice=['Sales Invoice','Delivery Challan'].includes(type);
   const receipt=invoice?attachCommitReceipt(payload,base,type):null;
   const validNumber=value=>typeof value==='string'&&value.startsWith(`${prefix}/${year}/`)&&/^\d{5,}$/.test(value.slice(`${prefix}/${year}/`.length));
   const args={p_document_type:type,p_prefix:prefix,p_financial_year:year,p_changes:payload,p_expected:base,p_action:action};
-  const options=invoice?{accessToken:token,timeoutMs:60000}:{accessToken:token};
+  const options=invoice?{accessToken:token,timeoutMs:DISPATCH_WRITE_TIMEOUT_MS,dispatchTimeout:true}:{accessToken:token};
   try{
    number=await rpc('erp_commit_process_numbered',args,options);
   }catch(error){

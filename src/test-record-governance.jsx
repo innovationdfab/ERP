@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import {askTypedConfirmation} from './in-app-dialog.jsx';
-import {includeTestRecords,setIncludeTestRecords,testRecordInventory,updateTestRecord,testCreationMode,setTestCreationMode} from './test-record-isolation.js';
+import {includeTestRecords,setIncludeTestRecords,testRecordInventory,updateTestRecord,testCreationMode,setTestCreationMode,goLiveArchiveSelection} from './test-record-isolation.js';
 
 /** Admin-only, reversible governance. No production record is deleted here. */
 export default function TestRecordGovernance(){
@@ -22,6 +22,17 @@ export default function TestRecordGovernance(){
     if(!accepted)return;
     setBusy(item.id);setError('');setMessage('');
     try{await updateTestRecord(item.id,patch,localStorage.getItem('dfab-erp-user-email')||'Administrator');setMessage(`${verb} confirmed for ${item.label}.`);setTick(n=>n+1);}catch(e){setError(e.message||'Could not update test-record flag.');}finally{setBusy('');}
+  };
+  const goLive=goLiveArchiveSelection(inventory);
+  const archiveGoLive=async()=>{
+    if(goLive.missing.length){setError(`Cannot archive the full list. Missing: ${goLive.missing.map(item=>item.number).join(', ')}. Refresh and verify the records first.`);return;}
+    if(!goLive.pending.length){setMessage('All eight named test documents are already archived.');return;}
+    const list=goLive.matches.map(item=>`${item.module}: ${item.number}`).join('\n');
+    if(!await askTypedConfirmation(`Archive only these eight confirmed test documents?\n${list}\nBoth register and process copies will be flagged. Original records and audit history remain. Review any linked invoices, stock movements and reservations separately; archiving does not reverse postings.`,`ARCHIVE 8 TEST DOCUMENTS`))return;
+    setBusy('go-live-archive');setError('');setMessage('');let done=0;
+    try{for(const record of goLive.pending){await updateTestRecord(record.id,{is_test:true,archived:true});done++;}setMessage('All eight named test documents archived. No other document was changed.');setSelected([]);}
+    catch(error){setError(`Archived ${done}/${goLive.pending.length} record copies; stopped: ${error.message}. Refresh, then retry the remaining copies.`);}
+    finally{setBusy('');setTick(n=>n+1);}
   };
   const selectedUnmarked=inventory.filter(item=>selected.includes(item.id)&&!item.is_test&&!item.archived);
   const flagBatch=async()=>{
@@ -54,6 +65,8 @@ export default function TestRecordGovernance(){
       <select aria-label="Classification filter" value={mode} onChange={e=>setMode(e.target.value)}><option value="all">All records</option><option value="test">Flagged test ({counts.test})</option><option value="archived">Archived ({counts.archived})</option><option value="unmarked">Not marked</option></select>
     </div>
     <div className="admin-tools" style={{display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
+      <button type="button" className="action-pill red" disabled={Boolean(busy)||!goLive.pending.length||Boolean(goLive.missing.length)} onClick={archiveGoLive}>{busy==='go-live-archive'?'Archiving named test documents…':'Archive 8 go-live test documents'}</button>
+      {goLive.missing.length>0&&<span role="status">Go-live list: {goLive.missing.length} named document(s) not found. Refresh and verify.</span>}
       <button type="button" className="action-pill gray" disabled={Boolean(busy)} onClick={()=>setSelected(filtered.filter(item=>!item.archived).map(item=>item.id))}>Select matching records</button>
       <button type="button" className="action-pill gray" disabled={Boolean(busy)||!qaCandidates.length} onClick={()=>{setSelected(qaCandidates.map(item=>item.id));setMessage(`${qaCandidates.length} known QA candidates selected. Review, mark as test, then archive with typed confirmation.`);}}>Select known QA candidates ({qaCandidates.length})</button>
       <button type="button" className="action-pill blue" disabled={Boolean(busy)||!selectedUnmarked.length} onClick={flagBatch}>Mark selected as QA/test ({selectedUnmarked.length})</button>
