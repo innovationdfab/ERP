@@ -95,7 +95,7 @@ test('Fetch respects flow-specific QC and route output choices',()=>{
 test('every supported Fetch source transfers real item values and lineage through the shared model',()=>{
  let covered=0;
  for(const module of Object.keys(schemas))for(const kind of fetchSourceTypes(module)){
-  let s={...source(),module:kind,number:`${kind}/TEST`,inspection:{result:'Passed'},operations:[{status:'Completed',quantity:'14',qcRequired:true,qcStatus:'Passed'}]};
+  let s={...source(),module:kind,number:`${kind}/TEST`,...(kind==='Outward QC'&&module==='Delivery Challan'?{status:'PASSED'}:{}),inspection:{result:'Passed'},operations:[{status:'Completed',quantity:'14',qcRequired:true,qcStatus:'Passed'}]};
   if(!(REFERENCE_FETCH_SOURCES[module]||[]).includes(kind)&&!schemas[module].fields.some(f=>imantraReferenceSource[f]===kind)){
    const choices=['manufacturing','labour'].flatMap(flow=>[false,true].map(productionIncluded=>({...s,flow,productionIncluded})));
    s=choices.find(candidate=>nextStages(candidate).includes(module));assert.ok(s,`${kind} → ${module}`);

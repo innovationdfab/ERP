@@ -100,3 +100,11 @@ test('outward QC to Delivery Challan uses the linked sales customer, not a suppl
   const chosen={...store.freshDocument('Delivery Challan'),party:'Customer A'};assert.equal(applyFetch(chosen,noOrder,selection,[noOrder]).party,'Customer A');assert.equal(schema.schemas['Purchase Orders'].party,'Vendor');
  }finally{setCloudAccessToken('');}
 });
+
+test('a route card without a master shows explicit selection guidance and still supports manual operation entry',async()=>{
+ const h=workspaceHarness({record:{...document(),header:{}}});await h.click('Items');await h.click('Operations');
+ assert.match(h.text(),/Choose an active Master Route Card No from the dropdown/);
+ await h.click('Load master operations');assert.match(h.text(),/Select a Master Route Card No/);
+ await h.click('Add Process');assert.equal(h.field('Operation 1 process').props.value,'');
+ h.selectMaster('TEST-MASTER');assert.match(h.text(),/Selected master TEST-MASTER/);await h.click('Load master operations');assert.equal(h.field('Operation 2 process').props.value,fixtureLines[1].process);
+});

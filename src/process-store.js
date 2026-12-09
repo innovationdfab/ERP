@@ -6,7 +6,7 @@ import {readStored,isoDate,todayISO} from './erp-utils.js';
 import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';
 import {schemas,sideKey,rowKey,newLine,OWNERS,nextStages} from './process-schema.js';
 import {partyMasterOptions} from './party-master.js';
-import {applyFetch,fetchAvailability,validateFetchedDocument,resolveLineHsn,fillProductLineDetails} from './process-fetch.js';
+import {applyFetch,fetchAvailability,validateFetchedDocument,resolveLineHsn,fillProductLineDetails,withChallanCustomer} from './process-fetch.js';
 import {documentAmounts,projectRow,canForward,paymentBalance,validateDocument,validateReleaseChain} from './process-rules.js';
 import {detailsFromRow} from './reference-forms.js';
 let pendingOpen=null;
@@ -55,7 +55,7 @@ function addDocument(changes,expected,snapshot,doc,configs){
  }
 }
 export async function saveProcessDocument(input,configs,snapshot,action='save',extraDocs=[]){
- const doc=canonicalInvoiceTerms(structuredClone(input));
+ const doc=withChallanCustomer(canonicalInvoiceTerms(structuredClone(input)),input.module==='Delivery Challan'?allTransactionDocuments(configs):[]);
  if((!doc.number||doc.module==='Delivery Challan')&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
  // Commit the product-master HSN and UOM, not just a transient register projection.

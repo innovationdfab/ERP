@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import ts from 'typescript';
+import {freshDocument,snapshotForEdit} from '../src/process-store.js';
+import {newLine} from '../src/process-schema.js';
+import {applyFetch,fetchSourceTypes,fetchSourceIssue,fetchAvailability,challanSalesOrder,withChallanCustomer,validateFetchedDocument} from '../src/process-fetch.js';
+import {validateReleaseChain,validateDocument} from '../src/process-rules.js';
+import {setCloudAccessToken,writeCloudValue} from '../src/backend/cloud-store.js';
+const read=path=>readFileSync(new URL(`../${path}`,import.meta.url),'utf8');
+const line={...newLine(),id:'so-line',code:'PRD-TEST',description:'Test item',quantity:'2',uom:'Nos',rate:'100',hsn:'73089090'};
+const assignment={user:'U-TEST',department:'Accounts',due:'2026-12-20'};
+const make=(module,number,party,status,other={})=>({...freshDocument(module),number,party,status,date:'2026-12-09',assignment,lines:[line],...other});
+const sourceRef=doc=>({module:doc.module,number:doc.number});
+function fixture(){
+ const so=make('Sales Orders','SO/TEST','ALPHA TRADING CO','APPROVED');
+ const wo=make('Work Order','WK/TEST','ALPHA TRADING CO','RELEASED',{source:sourceRef(so),lines:[{...line,id:'wo-line',sourceLineId:line.id,rootLineId:line.id}]});
+ const op=make('Production Output','OP/TEST','ALPHA TRADING CO','ACCEPTED',{source:sourceRef(wo),lines:[{...wo.lines[0],id:'op-line',sourceLineId:wo.lines[0].id}]});
+ const qc=make('Outward QC','OQ/TEST','Sri Vivekananda Research Laboratories','PASSED',{source:sourceRef(op),lines:[{...op.lines[0],id:'qc-line',sourceLineId:op.lines[0].id}],inspection:{result:'Passed',accepted:'2',rejected:'0',inspector:'U-TEST'}});
+ const dc=make('Delivery Challan','DC/TEST',qc.party,'DRAFT',{source:sourceRef(so),references:{'Sales Orders':so.number},header:{'Due Date':'2027-01-07',Remarks:'Keep manual details'},lines:[{...line,id:'dc-old-line',sourceLineId:line.id,rootLineId:line.id}],fetch:{version:2,partyValue:qc.party}});
+ return {so,wo,op,qc,dc,documents:[so,wo,op,qc,dc]};
+}
+test('dispatch fetch defaults to Outward QC, rejects non-passed QC and preserves published flow gates',()=>{
+ const {qc}=fixture();assert.equal(fetchSourceTypes('Delivery Challan')[0],'Outward QC');assert.equal(fetchSourceIssue(qc,'Delivery Challan'),'');
+ for(const source of [{...qc,status:'APPROVED'},{...qc,inspection:{result:'Rejected'}}])assert.match(fetchSourceIssue(source,'Delivery Challan'),/pass/i);
+ assert.match(fetchSourceIssue({...qc,workflowNext:'Work Order'},'Delivery Challan'),/next-stage/);
+ assert.match(fetchSourceIssue({...qc,workflowNext:'Delivery Challan',workflowGates:['COMPLETED']},'Delivery Challan'),/gate/);
+});
+test('existing wrong-vendor Challan can fetch QC through complete saved job lineage and preserve due date/assignment',()=>{
+ const {qc,dc,so,documents}=fixture();assert.equal(challanSalesOrder(qc,documents)?.number,so.number);
+ const result=applyFetch(dc,qc,{'qc-line':2},documents);
+ assert.equal(result.number,dc.number);assert.equal(result.party,so.party);assert.equal(result.header.Customer,so.party);assert.equal(result.header['Due Date'],'2027-01-07');assert.equal(result.header.Remarks,'Keep manual details');assert.deepEqual(result.assignment,assignment);
+ assert.deepEqual(result.source,sourceRef(qc));assert.equal(result.references['Outward QC'],qc.number);assert.equal(result.references['Sales Orders'],so.number);assert.equal(result.lines[0].sourceLineId,'qc-line');assert.equal(result.lines[0].rootLineId,'so-line');assert.equal(result.lines[0].quantity,'2');
+ assert.equal(validateFetchedDocument(result,documents),'');assert.equal(validateReleaseChain({...result,status:'APPROVED'},documents),'');assert.equal(validateDocument({...result,status:'APPROVED'}),'');assert.equal(dc.party,qc.party);
+});
+test('dispatch re-fetch cannot silently move an existing Challan to a different Sales Order or invent a customer',()=>{
+ const {qc,dc,so,documents}=fixture();const other={...so,number:'SO/OTHER',party:'Other Customer'};
+ const otherQc={...qc,source:sourceRef(other)};assert.throws(()=>applyFetch(dc,otherQc,{'qc-line':1},[...documents,other]),/different Sales Order/);
+ const noOrder={...qc,source:undefined,references:{}};assert.equal(applyFetch(freshDocument('Delivery Challan'),noOrder,{'qc-line':1},[noOrder]).party,'');
+ const cyclic={...qc,source:sourceRef(qc)};assert.equal(challanSalesOrder(cyclic,[cyclic]),null);
+});
+test('legacy QC references resolve only a unique saved order; own existing reservation remains fetchable',()=>{
+ const {dc,qc,so,wo,documents}=fixture();const olderQc={...qc,source:undefined,references:{'Work Order':wo.number}};
+ assert.equal(challanSalesOrder(olderQc,documents)?.number,so.number);
+ const conflicting={...olderQc,references:{...olderQc.references,'Sales Orders':'SO/OTHER'}};assert.equal(challanSalesOrder(conflicting,documents),null);
+ const linked=applyFetch(dc,qc,{'qc-line':2},documents);
+ assert.equal(fetchAvailability(qc,'Delivery Challan',[linked],linked.number)[0].pending,2);
+ assert.equal(fetchAvailability(qc,'Delivery Challan',[linked])[0].pending,0);
+});
+test('save normalizer restores the database QC reference only from an actual source and leaves unrelated documents untouched',()=>{
+ const {dc,qc,so,documents}=fixture();const legacy={...dc,source:sourceRef(qc),references:{}};
+ const corrected=withChallanCustomer(legacy,documents);assert.equal(corrected.party,so.party);assert.equal(corrected.references['Outward QC'],qc.number);assert.equal(corrected.references['Sales Orders'],so.number);assert.equal(corrected.header['Due Date'],dc.header['Due Date']);assert.equal(legacy.party,qc.party);
+ const noQC=withChallanCustomer(dc,documents);assert.equal(noQC.references['Outward QC'],undefined);assert.match(validateReleaseChain({...noQC,status:'APPROVED'},documents),/outward QC/i);
+ assert.equal(withChallanCustomer(qc,documents),qc);
+});
+test('released Challan keeps the customer and due date when fetching the Sales Invoice',()=>{
+ const {dc,qc,so,documents}=fixture();const released={...applyFetch(dc,qc,{'qc-line':2},documents),status:'APPROVED'};
+ const invoice=applyFetch({...freshDocument('Sales Invoice'),date:'2026-12-09'},released,{[released.lines[0].id]:2},[...documents.filter(d=>d!==dc),released]);
+ assert.equal(invoice.party,so.party);assert.equal(invoice.header['Due Date'],'2027-01-07');assert.equal(invoice.references['Outward QC'],qc.number);assert.equal(invoice.references['Delivery Challan'],dc.number);assert.equal(invoice.lines[0].hsn,'73089090');
+ assert.equal(validateReleaseChain({...invoice,status:'RELEASED'},[released]),'');
+});
+// Exercise the real dialog event handlers without a browser or Supabase connection.
+test('Fetch dialog opens on Outward QC, exposes the sales customer and calls onFetch with saved lineage',()=>{
+ const {dc,qc,so,documents}=fixture();const source=read('src/process-fetch-ui.jsx');
+ const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});assert.equal(compiled.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+ let cursor=0,tree,result;const slots=[];
+ const state=initial=>{const i=cursor++;if(!Object.hasOwn(slots,i))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];};
+ const react={createElement:(type,props,...children)=>({type,props:{...props,children}}),useState:state,useRef:initial=>state({current:initial})[0],useEffect:()=>{}};
+ const require=id=>id==='react'?{__esModule:true,default:react,...react}:id==='react-dom'?{createPortal:node=>node}:id==='./process-fetch.js'?{fetchSourceTypes,fetchSourceIssue,fetchAvailability,applyFetch,challanSalesOrder}:id==='./filter-rules.js'?{matchesSearch:()=>true,withinDateRange:()=>true}:id==='./date-input.jsx'?{DateInput:()=>null}:null;
+ const exports={};runInNewContext(compiled.outputText,{require,exports,document:{body:{}},console});
+ const render=()=>{cursor=0;tree=exports.FetchDialog({doc:dc,documents,reservationDocuments:documents,onClose:()=>{},onFetch:value=>{result=value;}});};
+ const children=node=>Array.isArray(node)?node.flatMap(children):node&&typeof node==='object'?[node,...children(node.props?.children)]:[];
+ const text=node=>Array.isArray(node)?node.map(text).join(''):node&&typeof node==='object'?text(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';
+ const find=(label)=>children(tree).find(n=>n.props?.['aria-label']===label);
+ render();assert.equal(find('Fetch source type').props.value,'Outward QC');assert.match(text(find('Fetch source document')),/ALPHA TRADING CO/);assert.doesNotMatch(text(find('Fetch source document')),/Sri Vivekananda/);
+ find('Fetch source document').props.onChange({target:{value:qc.number}});render();find('Replace current lines').props.onChange({target:{checked:true}});render();
+ const button=children(tree).find(n=>n.type==='button'&&text(n).startsWith('Fetch selected items'));assert.equal(Boolean(button.props.disabled),false);button.props.onClick();assert.equal(result?.party,so.party);assert.equal(result?.references['Outward QC'],qc.number);
+});
+test('actual saveProcessDocument includes the corrected customer and both QC/order references in its atomic commit',async()=>{
+ const {dc,qc,so,wo,op}=fixture();const old={...dc,source:sourceRef(qc),references:{},fetch:undefined,lines:[{...qc.lines[0],id:'dc-line',sourceLineId:'qc-line'}]};
+ setCloudAccessToken('fixture-dispatch');try{
+  writeCloudValue('dfab-erp-customers-v2',[['C-TEST',so.party]]);writeCloudValue('dfab-erp-vendors-v2',[['V-TEST',qc.party]]);
+  for(const d of [so,wo,op,qc,old])writeCloudValue(`dfab-process-${d.module}`,{[d.number]:d});
+  let committed;globalThis.__erpChallanTestCommit=async(changes,expected,action)=>{committed={changes,expected,action};};
+  const backendUrl=new URL('../src/backend/cloud-store.js',import.meta.url).href;
+  const source=read('src/process-store.js').replace("import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';",`import {exportCloudSnapshot,commitNumberedProcess,nextProcessNumber} from '${backendUrl}'; const commitProcessChanges=(...args)=>globalThis.__erpChallanTestCommit(...args);`).replace(/from ['"](\.\/[^'"]+)['"]/g,(_,relative)=>`from '${new URL(`../src/${relative}`,import.meta.url).href}'`);
+  const store=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const saved=await store.saveProcessDocument({...old,status:'APPROVED'}, {'Delivery Challan':{columns:['DC No','Customer','SO No','Product','Qty','Vehicle','Status']}},snapshotForEdit(),'approve');
+  assert.equal(saved.party,so.party);assert.equal(committed.action,'approve');const payload=committed.changes['dfab-process-Delivery Challan'][old.number];assert.equal(payload.references['Outward QC'],qc.number);assert.equal(payload.references['Sales Orders'],so.number);assert.equal(payload.header.Customer,so.party);assert.equal(committed.changes['dfab-erp-Delivery Challan'][0][1],so.party);assert.equal(payload.status,'APPROVED');
+ }finally{delete globalThis.__erpChallanTestCommit;setCloudAccessToken('');}
+});
+test('route-card instructions and required date are visible without changing existing route guards',()=>{
+ const workspace=read('src/process-workspace.jsx');assert.match(workspace,/Choose an active Master Route Card No from the dropdown/);assert.match(workspace,/This master has no saved operations/);assert.match(workspace,/Task target date \* is required before release/);assert.match(workspace,/aria-describedby="route-master-guide"/);
+});

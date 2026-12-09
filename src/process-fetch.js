@@ -16,7 +16,7 @@ export const REFERENCE_FETCH_SOURCES={
  'GRN':['Purchase Orders'], 'Purchase':['GRN'],
  'Work Order':['Sales Orders','Rejection Note'],
  'Production Output':['Work Order'], 'Outward QC':['Production Output'],
- 'Delivery Challan':['Sales Orders'], 'Sales Invoice':['Sales Orders'],
+ 'Delivery Challan':['Outward QC','Sales Orders'], 'Sales Invoice':['Sales Orders'],
  'Proforma Invoice':['Sales Orders'], 'Sales Return':['Sales Invoice'],
  'Credit Note':['Sales Invoice'], 'Outsource Receipt':['Outsource Issue DC'],
  'Procurement Planning':['Sales Orders','Work Order','Material Request'],'Project Planning':['Sales Orders','Sales Enquiries'],'Scrap Entry':['Production Output','Rejection Note'],
@@ -34,6 +34,10 @@ export function fetchSourceIssue(source,target){
  if(!source||!fetchSourceTypes(target).includes(source.module)&&source.workflowNext!==target)return 'This source type is not available for this transaction.';
  if(!(REFERENCE_FETCH_SOURCES[target]||[]).includes(source.module)&&!(schemas[target]?.fields||[]).some(field=>imantraReferenceSource[field]===source.module)&&!nextStages(source).includes(target))return 'This source is not part of the current next-stage flow.';
  if(!['APPROVED','RELEASED','PASSED','ACCEPTED','COMPLETED','DISPATCHED','DELIVERED'].includes(String(source.status).toUpperCase()))return 'Approve or release the source first.';
+ if(target==='Delivery Challan'&&source.module==='Outward QC'){
+  if(source.workflowNext&&source.workflowNext!==target)return 'This source is not part of the current next-stage flow.';
+  if(source.status!=='PASSED'||source.inspection?.result!=='Passed')return 'The outward inspection must pass before dispatch.';
+ }
  if(nextStages(source).includes(target)){const issue=canForward(source,target);if(issue)return issue;}
  if(source.legacy)return 'Review and save the original source line details before fetching this older summary record.';
  if(!source.lines?.length||source.lines.some(l=>!l.id||!(l.code?.trim()||l.description?.trim())||!Number.isFinite(Number(l.quantity))||Number(l.quantity)<=0))return 'Original source line details are missing. Complete the source first.';
@@ -172,21 +176,57 @@ function mappedHeaders(module,source,documents){
  put('Invoice Category',source.flow==='labour'?'Labour Job':'Manufacturing and Supply',true);
  return {values,forced};
 }
+/** Resolve the customer from saved order ancestry, not the QC party label. */
+export function challanSalesOrder(source,documents){
+ const seen=new Set(),refs=new Set(),fallback=[];let current=source;
+ const lookup=ref=>ref&&documents.find(d=>d.module===ref.module&&d.number===ref.number);
+ const collect=doc=>{
+  if(doc.references?.['Sales Orders'])refs.add(doc.references['Sales Orders']);
+  if(doc.root?.module==='Sales Orders'&&doc.root.number)refs.add(doc.root.number);
+  // Older saved cards sometimes keep the upstream document reference rather
+  // than the direct source pointer. Only follow exact, existing job links.
+  for(const module of ['Outward QC','Production Output','Route Cards','Work Order']){
+   const number=doc.references?.[module];if(number)fallback.push({module,number});
+  }
+ };
+ while(current){
+  const key=JSON.stringify([current.module,current.number]);if(seen.has(key))return null;seen.add(key);
+  if(current.module==='Sales Orders')return current;
+  collect(current);current=lookup(current.source);
+ }
+ // Use an unambiguous saved reference only if the primary chain was incomplete.
+ while(fallback.length){
+  const ref=fallback.shift(),key=JSON.stringify([ref.module,ref.number]);if(seen.has(key))continue;seen.add(key);
+  const doc=lookup(ref);if(!doc)continue;
+  if(doc.module==='Sales Orders'){refs.add(doc.number);continue;}
+  collect(doc);if(doc.source)fallback.push(doc.source);
+ }
+ if(refs.size!==1)return null;
+ return documents.find(d=>d.module==='Sales Orders'&&refs.has(d.number))||null;
+}
+export function withChallanCustomer(doc,documents){
+ if(doc.module!=='Delivery Challan')return doc;
+ const order=challanSalesOrder(doc,documents);
+ // The SQL release guard reads references, while the UI can use source.
+ const qcReference=doc.source?.module==='Outward QC'?{'Outward QC':doc.source.number}:{};
+ return {...doc,...(order?.party?.trim()?{party:order.party,header:{...doc.header,Customer:order.party}}:{}),references:{...doc.references,...qcReference,...(order?.party?.trim()?{'Sales Orders':order.number}:{})}};
+}
 export function applyFetch(target,source,selection,documents){
  const issue=fetchSourceIssue(source,target.module);if(issue)throw new Error(issue);
  if(target.number&&(source.references?.[target.module]===target.number||source.root?.module===target.module&&source.root?.number===target.number))throw new Error('This source would create a circular document link.');
  // Outward QC historically labels its party Vendor. A Delivery Challan must
  // carry the customer from the linked sales order, not that legacy label/value.
  const qcChallan=target.module==='Delivery Challan'&&source.module==='Outward QC';
- const orderRef=source.references?.['Sales Orders']||(source.root?.module==='Sales Orders'?source.root.number:'');
- const challanOrder=qcChallan&&orderRef?documents.find(d=>d.module==='Sales Orders'&&d.number===orderRef):null;
+ const challanOrder=qcChallan?challanSalesOrder(source,documents):null;
+ const existingOrder=qcChallan?challanSalesOrder(target,documents):null;
+ if(existingOrder&&challanOrder&&existingOrder.number!==challanOrder.number)throw new Error('This Outward QC belongs to a different Sales Order. Select QC for the current job.');
  const customerOptions=qcChallan?partyMasterOptions('Customer'):[];
- const sourceParty=qcChallan?(challanOrder?.party|| (customerOptions.includes(source.party)?source.party:'')):source.party;
+ const sourceParty=qcChallan?(challanOrder?.party||''):source.party;
  const previous=target.fetch&&documents.find(d=>sameSource(target,d));
  const ownedHeaders=target.fetch?.headerValues||(previous?mappedHeaders(target.module,previous,documents).values:{});
  const ownedParty=target.fetch&&Object.hasOwn(target.fetch,'partyValue')?target.fetch.partyValue:previous&&sourceUsesSameParty(previous,target.module)?previous.party:undefined;
  const canRefreshParty=Boolean(target.fetch)&&ownedParty!==undefined&&target.party===ownedParty;
- if(target.party&&sourceParty&&sourceUsesSameParty(source,target.module)&&target.party!==sourceParty&&!canRefreshParty)throw new Error('The source belongs to a different party. Choose a matching document or clear the party first.');
+ if(!qcChallan&&target.party&&sourceParty&&sourceUsesSameParty(source,target.module)&&target.party!==sourceParty&&!canRefreshParty)throw new Error('The source belongs to a different party. Choose a matching document or clear the party first.');
  const currency=source.header?.['Currency Type']||source.context?.['Currency Type'];if(currency&&!(target.defaultCurrency&&target.header?.['Currency Type']==='INR'&&!target.party&&!target.number)&&target.header?.['Currency Type']&&currency!==target.header['Currency Type'])throw new Error('Source and destination currencies must match.');
  for(const [to,from]of Object.entries(source.workflowMap||{})){
   if(!schemas[target.module].fields.includes(to))continue;
@@ -204,11 +244,12 @@ export function applyFetch(target,source,selection,documents){
  const assignment={...target.assignment};
  if(!target.number&&target.flow!==source.flow&&!assignment.user&&!assignment.due&&!assignment.instructions&&assignment.department===(OWNERS[nextStages(target)[0]]||''))assignment.department=OWNERS[nextStages({...target,flow:source.flow})[0]]||'';
  const context={...source.context,...Object.fromEntries(['Project Name','Project Name/Code','PO Number','Buyer PO No.','Currency Type','Terms of payment','Payment Terms'].map(k=>[k,source.header?.[k]||source.context?.[k]]).filter(([,v])=>v))};
- const result={...target,defaultCurrency:false,context,assignment,status:'DRAFT',flow:source.flow,party,header,lines,source:{module:source.module,number:source.number},root:source.root||{module:source.module,number:source.number},references:{...source.references,[source.module]:source.number},assignedTo:structuredClone(source.assignment),fetch:{version:2,at:new Date().toISOString(),headerValues,...(matchingParty?{partyValue:party}:{})}};
+ const result={...target,defaultCurrency:false,context,assignment,status:'DRAFT',flow:source.flow,party,header,lines,source:{module:source.module,number:source.number},root:source.root||{module:source.module,number:source.number},references:{...source.references,[source.module]:source.number,...(challanOrder?{'Sales Orders':challanOrder.number}:{})},assignedTo:structuredClone(source.assignment),fetch:{version:2,at:new Date().toISOString(),headerValues,...(matchingParty?{partyValue:party}:{})}};
+ if(qcChallan&&challanOrder)result.header={...result.header,Customer:party};
  delete result.legacy;delete result.legacyRow;
  const commercial=new Set(['Sales Enquiries','Sales Quotations','Sales Orders','Delivery Challan','Sales Invoice','Proforma Invoice','Sales Return','Credit Note']);
  if(commercial.has(target.module)){
-  const financial=commercial.has(source.module)?source:documents.find(d=>d.module==='Sales Orders'&&d.number===source.references?.['Sales Orders']);
+  const financial=commercial.has(source.module)?source:challanOrder||documents.find(d=>d.module==='Sales Orders'&&d.number===source.references?.['Sales Orders']);
   if(financial){
    const weight=l=>Number(l.quantity)*(Number(l.rate)||1)*(1-Number(l.discount||0)/100);
    const full=financial.lines.reduce((n,l)=>n+weight(l),0);
