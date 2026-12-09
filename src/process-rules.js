@@ -87,9 +87,9 @@ export function validateDocument(doc,{draft=false}={}){
  return '';
 }
 export function canForward(doc,target){
- if(doc.workflowNext===target&&doc.workflowGates?.length&&!doc.workflowGates.some(s=>String(s).toUpperCase()===(doc.module==='Delivery Challan'&&target==='Sales Invoice'?String(doc.status).trim().toUpperCase():doc.status)))return 'The published workflow status gate has not been reached.';
+ if(doc.workflowNext===target&&doc.workflowGates?.length&&!doc.workflowGates.some(s=>(doc.module==='Delivery Challan'&&target==='Sales Invoice'?String(s).trim().toUpperCase():String(s).toUpperCase())===(doc.module==='Delivery Challan'&&target==='Sales Invoice'?String(doc.status).trim().toUpperCase():doc.status)))return 'The published workflow status gate has not been reached.';
  if(!nextStages(doc).includes(target))return 'This is not a configured next stage.';
- if(!['APPROVED','RELEASED','PASSED','ACCEPTED','COMPLETED','DISPATCHED','DELIVERED'].includes(String(doc.status).toUpperCase()))return 'Approve or release this document before creating the next task.';
+ if(!['APPROVED','RELEASED','PASSED','ACCEPTED','COMPLETED','DISPATCHED','DELIVERED'].includes(doc.module==='Delivery Challan'&&target==='Sales Invoice'?String(doc.status).trim().toUpperCase():String(doc.status).toUpperCase()))return 'Approve or release this document before creating the next task.';
  if(QUALITY_MODULES.includes(doc.module)&&doc.inspection?.result!=='Passed')return 'The inspection must pass before the next stage.';
  if(doc.module==='Route Cards'&&!doc.operations?.length)return 'Add at least one route operation and save the route card first.';
  if(doc.module==='Route Cards'&&doc.operations?.some(o=>o.status!=='Completed'||(o.qcRequired&&o.qcStatus!=='Passed')))return 'Complete all operations and their required QC checks first.';

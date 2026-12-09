@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
-import {freshDocument,snapshotForEdit,linkedChallanInvoices,forwardProcessDocument,takePendingOpen} from '../src/process-store.js';
+import {freshDocument,snapshotForEdit,linkedChallanInvoices,forwardProcessDocument,takePendingOpen,currentChallanDocument} from '../src/process-store.js';
 import {newLine} from '../src/process-schema.js';
 import {applyFetch,fetchSourceTypes,fetchSourceIssue,fetchAvailability,challanSalesOrder,withChallanCustomer,validateFetchedDocument,prepareChallanQcLink} from '../src/process-fetch.js';
 import {validateReleaseChain,validateDocument,canForward} from '../src/process-rules.js';
@@ -127,7 +127,7 @@ test('direct Fetch save handler awaits persistence and retains selection after a
  const children=node=>Array.isArray(node)?node.flatMap(children):node&&typeof node==='object'?[node,...children(node.props?.children)]:[];
  const text=node=>Array.isArray(node)?node.map(text).join(''):node&&typeof node==='object'?text(node.props?.children):typeof node==='string'||typeof node==='number'?String(node):'';
  const find=label=>children(tree).find(n=>n.props?.['aria-label']===label),button=()=>children(tree).find(n=>n.type==='button'&&text(n)==='Save QC link');
- render();find('Fetch source document').props.onChange({target:{value:qc.number}});render();assert.ok(button().props.disabled);find('Replace current lines').props.onChange({target:{checked:true}});render();assert.equal(Boolean(button().props.disabled),false);await button().props.onClick();render();assert.match(text(tree),/Save rejected in fixture/);assert.equal(find('Fetch source document').props.value,qc.number);await button().props.onClick();assert.equal(saved.references['Outward QC'],qc.number);assert.equal(saved.party,'ALPHA TRADING CO');assert.equal(calls,2);
+ render();find('Fetch source document').props.onChange({target:{value:qc.number}});render();assert.ok(button().props.disabled);assert.equal(children(tree).some(n=>n.type==='button'&&text(n).startsWith('Fetch selected items')),false);assert.match(text(tree),/Confirm replacing the source link below/);find('Replace current lines').props.onChange({target:{checked:true}});render();assert.equal(Boolean(button().props.disabled),false);await button().props.onClick();render();assert.match(text(tree),/Save rejected in fixture/);assert.equal(find('Fetch source document').props.value,qc.number);await button().props.onClick();assert.equal(saved.references['Outward QC'],qc.number);assert.equal(saved.party,'ALPHA TRADING CO');assert.equal(calls,2);
 });
 
 test('existing SO-based Challan is saved in place with the QC source and replaces its old link atomically',async()=>{
@@ -155,4 +155,20 @@ test('approved QC-linked Challan creates an invoice handoff through the actual n
   const store=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);const saved=await store.forwardProcessDocument(approved,'Sales Invoice',{});
   assert.equal(committed.module,'Sales Invoice');assert.equal(committed.action,'handoff');assert.equal(saved.party,so.party);assert.equal(saved.header['Due Date'],'2027-01-07');assert.equal(saved.references['Delivery Challan'],approved.number);assert.equal(saved.references['Outward QC'],qc.number);assert.equal(saved.lines[0].hsn,'73089090');assert.equal(store.takePendingOpen('Sales Invoice').number,saved.number);
  }finally{delete globalThis.__erpChallanNumberedCommit;setCloudAccessToken('');}
+});
+
+test('open Challan reads committed APPROVED status and current workflow without a page reload',()=>{
+ const {dc,qc,so,wo,op,documents}=fixture();const linked=prepareChallanQcLink(dc,applyFetch(dc,qc,{'qc-line':2},documents),documents);const approved={...linked,status:'APPROVED'};
+ setCloudAccessToken('fixture-live-view');try{
+  for(const d of [so,wo,op,qc,linked])writeCloudValue(`dfab-process-${d.module}`,{[d.number]:d});
+  const configs={'Delivery Challan':{workflowOverride:{target_page:'Sales Invoice',gate_statuses:[' Approved '],field_map:{}}}};
+  assert.match(canForward(currentChallanDocument(dc,configs),'Sales Invoice'),/gate/);
+  writeCloudValue('dfab-process-Delivery Challan',{[dc.number]:approved});
+  const current=currentChallanDocument(dc,configs);assert.equal(current.status,'APPROVED');assert.equal(current.party,so.party);assert.equal(current.references['Outward QC'],qc.number);assert.equal(canForward(current,'Sales Invoice'),'');assert.equal(dc.status,'DRAFT');
+  configs['Delivery Challan'].workflowOverride.gate_statuses=['Dispatched'];assert.match(canForward(currentChallanDocument(dc,configs),'Sales Invoice'),/gate/);
+ }finally{setCloudAccessToken('');}
+});
+test('legacy SO Number punctuation still resolves the customer, not vendor',()=>{
+ const {dc,qc,so,documents}=fixture();const old={...dc,source:undefined,references:{},root:undefined,header:{'Sales Order No.':so.number,Vendor:qc.party}};
+ assert.equal(withChallanCustomer(old,documents).party,so.party);assert.equal(withChallanCustomer(old,documents).header.Vendor,undefined);
 });

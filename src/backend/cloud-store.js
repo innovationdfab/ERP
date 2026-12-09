@@ -304,21 +304,33 @@ export async function commitProcessChanges(changes, expected, action = 'save') {
       try{await rpc('erp_commit_process',args,options);}
       catch(error){
        if(!challanApproval)throw error;
-       // A server-reported statement cancellation rolls back the RPC. Retry that
-       // definite failure once with the original compare-and-swap expectations.
-       if(error.code==='57014'&&error.status){
+       // The server locks the organization and compares all expected sections
+       // before writing. Reuse exactly the same payload on a single retry.
+       const uncertain=e=>e.uncertainWrite||e.status===408||e.status>=500;
+       const cancelled=e=>e.code==='57014'&&e.status;
+       const readOutcome=async()=>{
+        const rows=await rpc('erp_get_ui_state',{}, {accessToken:token,timeoutMs:60000});
         assertSession(revision);
-        try{await rpc('erp_commit_process',args,options);error=null;}catch(retryError){error=retryError;}
+        if(!Array.isArray(rows))throw new Error('Invalid approval read-back.');
+        const actual=new Map(rows.map(row=>[row.storage_key,row.payload]));
+        if(keys.every(key=>sameConfirmedPayload(actual.get(key)??null,payload[key])))return 'committed';
+        if(keys.every(key=>sameConfirmedPayload(actual.get(key)??null,base[key])))return 'unchanged';
+        return 'changed';
+       };
+       if(!cancelled(error)&&!uncertain(error))throw error;
+       let outcome=cancelled(error)?'unchanged':await readOutcome().catch(()=> 'unknown');
+       if(outcome!=='committed'){
+        if(outcome!=='unchanged')throw new Error('Challan approval outcome is uncertain. Reload the record and check its saved status before retrying.');
+        assertSession(revision);
+        emit('erp-approval-retry',{message:'Approval response was delayed. Retrying once with the original document snapshot…'});
+        try{await rpc('erp_commit_process',args,options);}
+        catch(retryError){
+         // The first request may have committed while the retry waited for its
+         // lock. Reconcile even if the retry reports a snapshot conflict.
+         outcome=await readOutcome().catch(()=> 'unknown');
+         if(outcome!=='committed')throw new Error('Challan approval outcome is uncertain. Reload the record and check its saved status before retrying; the automatic retry has already been used.');
+        }
        }
-       if(!error){/* Server confirmed the single retry. */}
-       else if(error.uncertainWrite||error.status===408||error.status>=500){
-        // A network timeout is NOT proof of rollback. Read the authoritative
-        // database and accept success only if every section matches this write.
-        let rows;try{rows=await rpc('erp_get_ui_state',{}, {accessToken:token});}catch{throw error;}
-        assertSession(revision);
-        const actual=new Map((rows||[]).map(row=>[row.storage_key,row.payload]));
-        if(!keys.every(key=>actual.has(key)&&sameConfirmedPayload(actual.get(key),payload[key])))throw new Error('Challan approval outcome is uncertain. Reload the record and check its saved status before retrying; no uncertain write was automatically repeated.');
-       }else throw error;
       }
     } catch (error) {
       if (!isMissingIntegrityRpc(error,'erp_commit_process')) throw error;

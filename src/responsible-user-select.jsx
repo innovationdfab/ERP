@@ -11,7 +11,7 @@ export function ResponsibleUserSelect({label='Next responsible user',value='',on
   const isKnown=users.some(user=>user.id===value);
   return <label><span className={required?'transaction-required':undefined}>{label}</span>
     <select aria-label={label} value={value||''} onChange={event=>onChange(event.target.value)}
-      disabled={disabled||missing} required={required} aria-invalid={missing||Boolean(value&&!isKnown)}
+      disabled={disabled||missing} required={required} aria-required={required||undefined} aria-invalid={missing||Boolean(value&&!isKnown)}
       aria-describedby={missing?errorId:undefined}>
       <option value="">Select responsible user</option>
       {value&&!isKnown&&<option value={value} disabled>{value} (not an active employee — select again)</option>}

@@ -70,3 +70,9 @@
 .process-archive-toggle{display:flex;align-items:center;gap:8px;font-size:12px;color:#526d85}.process-archive-toggle input{width:16px;min-height:16px}
 
 .process-reservation-entry{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--border-color,#e5e7eb)}.process-reservation-entry span{overflow-wrap:anywhere}.process-actions .process-callout{margin:8px 0;font-size:.85rem}
+
+/* Keep the permanent QC save reachable even on short laptop screens. */
+.process-fetch-dialog.process-workspace{overflow-y:auto;overscroll-behavior:contain}
+.process-fetch-dialog .process-fetch-footer{flex-wrap:wrap}
+.process-fetch-dialog .process-fetch-footer>span{flex:1 1 240px}
+.process-fetch-dialog footer{position:sticky;bottom:0;background:#fff;padding-top:8px;z-index:1}

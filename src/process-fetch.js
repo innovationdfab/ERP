@@ -184,7 +184,7 @@ export function challanSalesOrder(source,documents){
   if(doc.references?.['Sales Orders'])refs.add(doc.references['Sales Orders']);
   // Older Challans and production records can retain the SO only in a saved header.
   // Never guess from a party name or product code.
-  if(!doc.references?.['Sales Orders']&&doc.root?.module!=='Sales Orders')for(const label of ['SO No','SO Ref No','Sales Order No','Sale Order No','Sale Order Number','Sales Order Number']){const number=doc.header?.[label];if(typeof number==='string'&&number.trim()&&number!=='-')refs.add(number.trim());}
+  if(!doc.references?.['Sales Orders']&&doc.root?.module!=='Sales Orders')for(const label of ['SO No','SO No.','SO Ref No','SO Ref No.','SO Number','Sales Order No','Sales Order No.','Sale Order No','Sale Order No.','Sale Order Number','Sales Order Number']){const number=doc.header?.[label];if(typeof number==='string'&&number.trim()&&number!=='-')refs.add(number.trim());}
   if(doc.root?.module==='Sales Orders'&&doc.root.number)refs.add(doc.root.number);
   // Older saved cards sometimes keep the upstream document reference rather
   // than the direct source pointer. Only follow exact, existing job links.
@@ -308,7 +308,7 @@ export function prepareChallanQcLink(original,fetched,documents){
  const used=new Set();
  const lines=fetched.lines.map(line=>{
   const candidates=existing.filter(old=>!used.has(old.id)&&old.code===line.code&&old.uom===line.uom&&Math.abs(Number(old.quantity)-Number(line.quantity))<0.000001&&(!old.rootLineId||old.rootLineId===line.rootLineId));
-  if(candidates.length!==1)throw new Error('QC quantities or item identity differ from the existing Challan. Use Fetch selected items, review the lines, and save the draft instead.');
+  if(candidates.length!==1)throw new Error('QC quantities or item identity differ from the existing Challan. Use Review changed items (unsaved), review the lines, and save the draft instead.');
   const old=candidates[0];used.add(old.id);
   return {...old,sourceLineId:line.sourceLineId,rootLineId:line.rootLineId};
  });

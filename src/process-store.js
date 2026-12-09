@@ -38,6 +38,12 @@ export function linkedChallanInvoices(doc,configs,{includeHidden=false}={}){
  if(doc?.module!=='Delivery Challan'||!doc.number)return [];
  return processDocuments('Sales Invoice',configs,{includeHidden}).filter(d=>d.status!=='REJECTED'&&(d.source?.module==='Delivery Challan'&&d.source.number===doc.number||!d.source&&(d.references?.['Delivery Challan']||d.header?.['DC Number']||d.header?.['DC No'])===doc.number));
 }
+/** Read the currently saved Challan, including the active workflow projection. */
+export function currentChallanDocument(doc,configs){
+ if(doc?.module!=='Delivery Challan'||!doc.number)return doc;
+ const stored=processDocuments('Delivery Challan',configs).find(d=>d.number===doc.number);
+ return withChallanCustomer(stored||doc,allTransactionDocuments(configs));
+}
 export function freshDocument(module,flow='manufacturing'){
  return {module,flow,defaultCurrency:module==='Sales Invoice',number:'',date:todayISO(),series:schemas[module]?.series[0]||'',party:'',status:'DRAFT',header:module==='Sales Invoice'?{'Currency Type':'INR','Credit Days':'0','Due Date':todayISO()}:{},lines:[newLine()],charges:[],operations:[],assignment:{department:OWNERS[nextStages({module,flow})[0]]||'',user:'',due:''},inspection:{inspector:'',result:'Pending',accepted:'0',rejected:'0',remarks:''},attachments:{},references:{},history:[],adjustment:'0'};
 }
@@ -60,7 +66,8 @@ function addDocument(changes,expected,snapshot,doc,configs){
  }
 }
 export async function saveProcessDocument(input,configs,snapshot,action='save',extraDocs=[]){
- const doc=withChallanCustomer(canonicalInvoiceTerms(structuredClone(input)),input.module==='Delivery Challan'?allTransactionDocuments(configs):[]);
+ const challanDocuments=input.module==='Delivery Challan'?allTransactionDocuments(configs):null;
+ const doc=withChallanCustomer(canonicalInvoiceTerms(structuredClone(input)),challanDocuments||[]);
  if((!doc.number||doc.module==='Delivery Challan')&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
  if(doc.number&&['Sales Invoice','Purchase','Service Invoice'].includes(doc.module)&&paymentsFor(doc.number,doc.module).length)throw new Error('An invoice with payment allocations cannot be edited.');
  // Commit the product-master HSN and UOM, not just a transient register projection.
@@ -70,8 +77,8 @@ export async function saveProcessDocument(input,configs,snapshot,action='save',e
    if(!/^\d{4}-\d{2}-\d{2}$/.test(documentInvoiceDueDate(doc))||documentInvoiceDueDate(doc)<doc.date)throw new Error('Invoice Due Date on or after the Challan date is required before approval.');
  }
  const validation=validateDocument(doc,{draft:['DRAFT','REJECTED'].includes(doc.status)});if(validation)throw new Error(validation);
- const chainIssue=validateReleaseChain(doc,allTransactionDocuments(configs));if(chainIssue)throw new Error(chainIssue);
- const fetchIssue=doc.status==='REJECTED'?'':validateFetchedDocument(doc,allTransactionDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
+ const chainIssue=validateReleaseChain(doc,challanDocuments||allTransactionDocuments(configs));if(chainIssue)throw new Error(chainIssue);
+ const fetchIssue=doc.status==='REJECTED'?'':validateFetchedDocument(doc,challanDocuments||allTransactionDocuments(configs));if(fetchIssue)throw new Error(fetchIssue);
  doc.header={...doc.header,'Next Task Assigned to':doc.assignment?.user||'','Target Date':doc.assignment?.due||''};
  const needsNumber=!doc.number;
  if(needsNumber)doc.number='__ERP_PENDING_NUMBER__';
