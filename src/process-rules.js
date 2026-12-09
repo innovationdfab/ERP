@@ -1,3 +1,4 @@
+import {purchaseOrderVendorIssue,purchaseOrderLineIssue} from './procurement-readiness.js';
 import {documentInvoiceDueDate} from './invoice-due-date.js';
 import {imantraTransactions} from './imantra-integration.js';
 import {nextStages,schemas,QUALITY_MODULES} from './process-schema.js';
@@ -33,6 +34,7 @@ export function releaseRequiredFields(doc){
 
 export function validateDocument(doc,{draft=false}={}){
  if(!validDate(doc.date))return 'Enter a valid document date.';
+ if(doc.module==='Purchase Orders'){const issue=purchaseOrderVendorIssue(doc)||purchaseOrderLineIssue(doc);if(issue)return issue;}
  if(!draft){const missing=releaseRequiredFields(doc);if(missing.length)return `Assign or complete required fields before release: ${missing.join(', ')}.`;}
  if(!doc.party?.trim()&&Boolean(schemas[doc.module]?.party))return doc.module==='Delivery Challan'?'Select the customer from Masters. A Delivery Challan does not require a vendor.':'Select the customer, prospect, vendor or supplier.';
  if(!draft&&(!doc.assignment?.user?.trim()||!doc.assignment?.department||!doc.assignment?.due))return 'Assign the next task to a user and department with a target date.';

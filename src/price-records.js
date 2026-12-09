@@ -10,8 +10,10 @@ export function validatePrice({party,product,uom,rate,from,until}) {
   return '';
 }
 
-export function readPriceRecords(mode,snapshot,products,parties) {
-  const records=Array.isArray(snapshot[priceStorageKey(mode)])?[...snapshot[priceStorageKey(mode)]]:[];
+export function readPriceRecords(mode,snapshot,products,parties,selection=null) {
+  const matches=record=>Boolean(record?.product&&record?.party)&&(!selection||record[selection.field]===selection.value);
+  const records=Array.isArray(snapshot[priceStorageKey(mode)])?snapshot[priceStorageKey(mode)].filter(matches):[];
+  const add=record=>{if(matches(record))records.push(record);};
   const productCodes=new Set(products.map(([code])=>code));
   const partyCodes=new Set(parties.map(([code])=>code));
   const prefix=`dfab-live-${mode}-prices-`;
@@ -23,15 +25,15 @@ export function readPriceRecords(mode,snapshot,products,parties) {
       const code=`legacy:${key}:${index}`;
       if(mode==='process'){
         const [party,product,uom,rate,from,status]=row;
-        records.push({code,process:reference,party,product,uom,rate,from,status});
+        add({code,process:reference,party,product,uom,rate,from,status});
       }else if(productCodes.has(reference)&&!partyCodes.has(reference)){
         const [party,uom,rate,from,until,status]=row;
-        records.push({code,product:reference,party,uom,rate,from,until,status});
+        add({code,product:reference,party,uom,rate,from,until,status});
       }else if(partyCodes.has(reference)&&!productCodes.has(reference)){
         const [product,description,uom,rate,from,status]=row;
-        records.push({code,party:reference,product,description,uom,rate,from,status});
+        add({code,party:reference,product,description,uom,rate,from,status});
       }
     }
   }
-  return records.filter(record=>record?.product&&record?.party);
+  return records;
 }

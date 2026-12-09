@@ -1,3 +1,4 @@
+import {purchaseOrderVendorIssue,purchaseOrderLineIssue,matchingGrnQc,legacyGrnGuidance} from './procurement-readiness.js';
 import {documentInvoiceDueDate,canonicalInvoiceTerms} from './invoice-due-date.js';
 import {visibleDocuments} from './test-record-isolation.js';
 import {recoverInvoiceHeader} from './document-reconciliation.js';
@@ -153,6 +154,13 @@ export async function linkWorkOrderQc(workOrder,qc,configs){
  await commitProcessChanges(changes,expected,'save');return linked;
 }
 export async function forwardProcessDocument(doc,target,configs){
+ if(doc.module==='GRN'&&target==='Inward QC'){
+  const matches=matchingGrnQc(doc,processDocuments(target,configs,{includeHidden:true}));
+  const visible=matchingGrnQc(doc,processDocuments(target,configs));
+  if(matches.length>1)throw new Error('Multiple existing Inward QC records match this GRN. Review the Inward QC register; no duplicate will be created.');
+  if(matches.length===1){if(!visible.length)throw new Error('An archived or hidden Inward QC already exists for this GRN. Ask an administrator to review it.');pendingOpen={module:target,number:visible[0].number};return visible[0];}
+  if(doc.legacy)throw new Error(legacyGrnGuidance(doc));
+ }
  if(doc.module==='Delivery Challan'&&target==='Sales Invoice'){
   const linked=linkedChallanInvoices(doc,configs);
   if(linkedChallanInvoices(doc,configs,{includeHidden:true}).length!==linked.length)throw new Error('A hidden or archived invoice already reserves this Challan. Ask an authorized administrator to review it before creating another.');
@@ -173,6 +181,7 @@ export async function forwardProcessDocument(doc,target,configs){
 
  const all=processDocuments(target,configs,{includeHidden:true}),existing=all.find(d=>d.status!=='REJECTED'&&d.source?.module===doc.module&&d.source?.number===doc.number);
  if(existing){pendingOpen={module:target,number:existing.number,edit:true};return existing;}
+ if(doc.module==='Purchase Orders'&&target==='GRN'){const issue=purchaseOrderVendorIssue(doc)||purchaseOrderLineIssue({...doc,lines:(doc.lines||[]).map(line=>fillProductLineDetails(line))});if(issue)throw new Error(issue+' Reconcile the Purchase Order before receiving materials.');}
  const documents=allTransactionDocuments(configs),available=fetchAvailability(doc,target,documents);
  const selected=Object.fromEntries(available.filter(a=>a.pending>0).map(a=>[a.line.id,String(a.pending)]));
  if(!Object.keys(selected).length)throw new Error('All source items have already been assigned to this stage.');
@@ -184,6 +193,8 @@ export async function forwardProcessDocument(doc,target,configs){
    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(targetDoc.header['Due Date']||'')))throw new Error('Invoice Due Date is missing. Open the source document and save the date first.');
    if(targetDoc.lines.some(line=>!String(line.hsn||'').trim())){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
  }
+ // Procurement must always review the vendor, products and tax codes before numbering a PO.
+ if(target==='Purchase Orders'){pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;}
  if(target==='Purchase Indents'&&['Sales Orders','Work Order'].includes(doc.module)){
   pendingOpen={module:target,document:targetDoc,edit:true};return targetDoc;
  }

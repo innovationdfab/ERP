@@ -30,7 +30,7 @@ test('Challan asks for a customer, never a vendor; purchasing requirements remai
  assert.equal(schemas['Purchase Orders'].party,'Vendor');
  const draft={module:'Delivery Challan',party:'',date:'2026-12-09'};
  assert.match(validateDocument(draft,{draft:true}),/Select the customer from Masters/);
- assert.match(read('src/process-workspace.jsx'),/label=\{title==='Delivery Challan'\?'Customer':schema.party\} required=\{title==='Delivery Challan'\}/);
+ assert.match(read('src/process-workspace.jsx'),/label=\{title==='Delivery Challan'\?'Customer':schema.party\} required=\{\['Delivery Challan','Purchase Orders'\]\.includes\(title\)\}/);
  assert.match(read('src/reference-forms.js'),/'Delivery Challan':\['Customer'/);
 });
 test('responsible user and target date have visible required markers in shared and reference forms',()=>{
@@ -41,11 +41,12 @@ test('responsible user and target date have visible required markers in shared a
 });
 test('unselected party price browsers skip expensive price record computation, with existing paging preserved',()=>{
  const p=main.slice(main.indexOf('function PriceListPage('),main.indexOf('\nfunction ',main.indexOf('function PriceListPage(')+10));
- const expr=p.match(/const records=(.*?);/)[1];let calls=0;
- const evaluate=(process,selectedItem)=>Array.from(runInNewContext(expr,{process,selectedItem,mode:'vendor',exportCloudSnapshot:()=>{calls++;return{};},readPriceRecords:()=>['price'],products:[],parties:[]}));
+ const expr=p.match(/const detailRows=useMemo\(\(\)=>(.*?),\[mode,/)[1];let calls=0;
+ const evaluate=(process,selectedItem)=>Array.from(runInNewContext(expr,{process,selectedItem,mode:'vendor',selectedField:process?'process':'product',selected:'PRD-1',exportCloudSnapshot:()=>{calls++;return{};},readPriceRecords:()=>['price'],products:[],parties:[]}));
  assert.deepEqual(evaluate(false,undefined),[]);assert.equal(calls,0);
  assert.deepEqual(evaluate(false,['PRD-1']),['price']);assert.equal(calls,1);
- assert.deepEqual(evaluate(true,undefined),['price']);assert.equal(calls,2);
+ assert.deepEqual(evaluate(true,undefined),[]);assert.equal(calls,1);
+ assert.deepEqual(evaluate(true,['PRD-1']),['price']);assert.equal(calls,2);
  assert.match(p,/visiblePriceItems=process\?filtered:filtered.slice/);
  assert.match(p,/const priceFields=form\?\[/);
 });
