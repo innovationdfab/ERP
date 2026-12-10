@@ -34,10 +34,10 @@ test('Challan asks for a customer, never a vendor; purchasing requirements remai
  assert.match(read('src/reference-forms.js'),/'Delivery Challan':\['Customer'/);
 });
 test('responsible user and target date have visible required markers in shared and reference forms',()=>{
- assert.match(read('src/responsible-user-select.jsx'),/className=\{required\?'transaction-required':undefined\}/);
+ assert.match(read('src/responsible-user-select.jsx'),/className="erp-required-star"/);
  assert.match(read('src/reference-form-controls.jsx'),/field.required\|\|label==='Target Date'\|\|label==='Task target date'/);
  assert.match(read('src/process-workspace.jsx'),/<Field label="Task target date" required/);
- assert.match(read('src/premium-forms.css'),/\.transaction-required::after/);
+ assert.match(read('src/screen-readability.css'),/\.erp-required-star/);
 });
 test('unselected party price browsers skip expensive price record computation, with existing paging preserved',()=>{
  const p=main.slice(main.indexOf('function PriceListPage('),main.indexOf('\nfunction ',main.indexOf('function PriceListPage(')+10));

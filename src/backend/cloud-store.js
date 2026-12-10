@@ -113,7 +113,10 @@ function reportWriteFailure(key, error, confirmed=false) {
   cache.clear();
   for (const [savedKey, value] of committed.entries()) cache.set(savedKey, value);
   emit('erp-cloud-change', { type: 'rollback-unconfirmed' });
-  emit('erp-storage-error', error.confirmationPending?error.message:`Database save failed for ${key}: ${error.message}`);
+  // An uncertain commit is not a confirmed failure. Keep the existing write lock
+  // and ask for reconciliation, without issuing a false failure toast.
+  if(error.confirmationPending)emit('erp-storage-pending',error.message);
+  else emit('erp-storage-error',`Database save failed for ${key}: ${error.message}`);
 }
 
 function scheduleWrite(key, action) {

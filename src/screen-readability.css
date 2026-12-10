@@ -1,0 +1,27 @@
+/* FR26: explicit labels and readable screen typography; no print or workflow changes. */
+.erp-required-star { color: #b42318; font-weight: 800; white-space: nowrap; }
+@media screen {
+  .page-transition-shell, .page-transition-shell > .content { min-width: 0; min-height: 0; }
+  .page-transition-shell > .content :is(.table-wrap,.admin-table-wrap) { min-width: 0; max-width: 100%; overflow-x: auto; }
+  .page-transition-shell > .content :is(.table-wrap,.admin-table-wrap) :is(th,td) { font-size: 13px !important; line-height: 1.45; }
+  .page-transition-shell > .content :is(.table-wrap,.admin-table-wrap) th { font-weight: 650; }
+  .page-transition-shell > .content :is(.process-form-grid,.erp-form-grid,.invoice-form-grid,.modal-grid,.admin-form-grid,.settings-form) label,
+  .process-fetch-dialog label { min-width: 0; font-size: 13px !important; line-height: 1.4; }
+  .page-transition-shell > .content :is(.process-form-grid,.erp-form-grid,.invoice-form-grid,.modal-grid,.admin-form-grid,.settings-form) :is(input,select,textarea),
+  .process-fetch-dialog :is(input,select,textarea) { font-size: 13px !important; line-height: 1.4; max-width: 100%; }
+  .erp-field-label { display: block; overflow-wrap: anywhere; line-height: 1.45; font-weight: 600; }
+  .erp-required-star { display: inline !important; font-size: 15px !important; color: #b42318 !important; }
+  .page-transition-shell > .content :is(.page-subtitle,.data-notice,.process-fetch-help,.process-callout,.transaction-required,.process-source-badge) { font-size: 12px !important; line-height: 1.5; overflow-wrap: anywhere; }
+  .page-transition-shell > .content :is(.page-title-row,.toolbar-row,.process-pagination,.process-document-footer) { min-width: 0; flex-wrap: wrap; }
+  .page-transition-shell > .content :is(.page-title-row,.toolbar-row) > * { min-width: 0; }
+  .page-transition-shell > .content :is(.action-pill,.link-button,.transaction-section-tab,.process-section-nav button) { font-size: 12px !important; line-height: 1.45; }
+  .page-transition-shell > .content :is(.process-document-panel,.transaction-editor-body) { min-height: 0; }
+  .page-transition-shell > .content :is(.profile-detail-grid,.customer-profile-facts) :is(b,span) { overflow-wrap: anywhere; }
+  .page-transition-shell > .content :is(button,input,select,textarea,a):focus-visible,
+  .process-fetch-dialog :is(button,input,select,textarea):focus-visible { outline: 2px solid #1769c2; outline-offset: 2px; }
+  .process-fetch-dialog .process-fetch-help,.process-fetch-dialog .process-fetch-footer>span { font-size: 12px !important; line-height: 1.5; }
+  @media (max-width: 700px) {
+    .page-transition-shell > .content :is(.page-title-row,.toolbar-row,.process-document-footer) > .action-pills { flex-wrap: wrap; max-width: 100%; }
+    .page-transition-shell > .content :is(.process-form-grid,.erp-form-grid,.invoice-form-grid,.modal-grid,.admin-form-grid) { grid-template-columns: minmax(0,1fr) !important; }
+  }
+}

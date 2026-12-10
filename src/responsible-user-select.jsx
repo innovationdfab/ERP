@@ -9,7 +9,7 @@ export function ResponsibleUserSelect({label='Next responsible user',value='',on
   // Keep old values visible on historical documents, but do not treat them
   // as a selectable active employee for a new or revised assignment.
   const isKnown=users.some(user=>user.id===value);
-  return <label><span className={required?'transaction-required':undefined}>{label}</span>
+  return <label><span className="erp-field-label">{label}{required&&<span className="erp-required-star" aria-hidden="true"> *</span>}</span>
     <select aria-label={label} value={value||''} onChange={event=>onChange(event.target.value)}
       disabled={disabled||missing} required={required} aria-required={required||undefined} aria-invalid={missing||Boolean(value&&!isKnown)}
       aria-describedby={missing?errorId:undefined}>

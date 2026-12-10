@@ -63,6 +63,7 @@ import { extensionPages } from './erp-extensions.js';
 import { ErpExtensions } from './erp-extensions.jsx';
 import { ReferenceField, ReferenceAttachments, ReferenceFetch, TransactionEditor, TransactionValues } from './reference-form-controls.jsx';
 import './print-layout.css';
+import './screen-readability.css';
 
 const groups = [];
 
@@ -1323,7 +1324,7 @@ function SalesInvoicePage({access,navigationReference=''}){
           <div className="reference-panel" hidden={section!=='Details'&&section!=='Additional details'}>
     <h2 className="transaction-section-heading">{section==='Details'?'Invoice details':'Additional details'}</h2>
     <div className="invoice-form-grid">{(section==='Details'?invoiceFields.slice(0,12):invoiceFields.slice(12)).map(field=>
-      <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput} onChange={(key,value)=>setForm(current=>({...current,[key]:value}))}/>
+      <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput} module="Sales Invoice" onChange={(key,value)=>setForm(current=>({...current,[key]:value}))}/>
     )}</div>
   </div>
   {section==='Attachments'&&<ReferenceAttachments labels={invoiceReference.files} files={attachments} disabled={reading||savingInvoice}
@@ -2206,7 +2207,7 @@ function WorkflowPage({title,goToPage,workflowOverride,access,navigationReferenc
         <div className="modal-grid erp-field-grid">
           {name==='Details'&&documentId&&recordField(documentId)}
           {header.slice(index*12,index===0?12:undefined).map(field=>
-            <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput}
+            <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput} module={title}
               onChange={field.inSummary?updateFormField:(key,value)=>setForm(current=>({...current,[key]:value}))}/>
           )}
           {name==='Details'&&remainingFields.filter(field=>field!==documentId).map(recordField)}

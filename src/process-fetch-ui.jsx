@@ -6,7 +6,7 @@ import {fetchSourceTypes,fetchSourceIssue,fetchAvailability,applyFetch,challanSa
 
 export function HeaderFields({children,focusLabel}){
  const fields=Children.toArray(children).filter(React.isValidElement),[page,setPage]=useState(0),count=Math.ceil(fields.length/12);
- useEffect(()=>{const index=fields.findIndex(field=>field.props.label&&focusLabel?.startsWith(field.props.label));if(index>=0)setPage(Math.floor(index/12));},[focusLabel]);
+ useEffect(()=>{const index=fields.findIndex(field=>[field.props.displayLabel,field.props.label].some(label=>label&&focusLabel?.toLowerCase().startsWith(label.toLowerCase())));if(index>=0)setPage(Math.floor(index/12));},[focusLabel]);
  return <><nav className="process-field-pages" aria-label="Header field pages"><span>{fields.length} fields</span>{Array.from({length:count},(_,i)=><button type="button" key={i} aria-label={`Header page ${i+1}`} aria-current={page===i?'page':undefined} onClick={()=>setPage(i)}>{i===0?'Basics':`Details ${i+1}`} <small>{i*12+1}–{Math.min((i+1)*12,fields.length)}</small></button>)}</nav>{Array.from({length:count},(_,i)=><div key={i} className="process-form-grid" data-field-page={i+1} hidden={page!==i}>{fields.slice(i*12,(i+1)*12)}</div>)}</>;
 }
 export function FetchDialog({doc,documents,reservationDocuments=documents,onClose,onFetch,onSave}){

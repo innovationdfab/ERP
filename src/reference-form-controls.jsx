@@ -24,12 +24,13 @@ function readReferenceAttachment(file) {
   });
 }
 
-export function ReferenceField({field,value,onChange,Suggest}) {
+export function ReferenceField({field,value,onChange,Suggest,module}) {
   const {label,key,type,options}=field;
-  const required=field.required||label==='Target Date'||label==='Task target date'||label==='Next Task Assigned to'||label==='Next responsible user';
+  const required=Boolean(field.required||label==='Target Date'||label==='Task target date'||label==='Next Task Assigned to'||label==='Next responsible user'||label==='Invoice Due Date'||(['Sales Invoice','Delivery Challan'].includes(module)&&label==='Due Date')||(module==='Sales Orders'&&['C Number','A Number'].includes(label))||(module==='GRN'&&['Work Order No','Work Order No.','WO No'].includes(label)));
+  const displayLabel=module==='Sales Invoice'&&label==='Due Date'?'Invoice Due Date':label==='Target Date'?'Task target date':label;
   if(label==='Next Task Assigned to'||label==='Next responsible user')return <ResponsibleUserSelect label={label} value={value||''} required={required!==false} onChange={selected=>onChange(key,selected)}/>;
   return <label>
-    <span className={required?'transaction-required':undefined}>{label}</span>
+    <span className="erp-field-label">{displayLabel}{required&&<span className="erp-required-star" aria-hidden="true"> *</span>}</span>
     {options ? <select value={value || ''} onChange={event=>onChange(key,event.target.value)} required={required}>
       <option value="">Select {label}</option>
       {value && !options.includes(value) && <option>{value}</option>}
