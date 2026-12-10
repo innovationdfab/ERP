@@ -1,7 +1,9 @@
 import { rpc, invokeFunction } from './backend/supabase-rest.js';
 
 let adminToken = '';
-export function setAdminToken(token='') { adminToken=token; }
+let workflowEpoch=0;
+let pendingWorkflow=null;
+export function setAdminToken(token='') { if(adminToken!==token){workflowEpoch++;pendingWorkflow=null;}adminToken=token; }
 function mustToken(){ if(!adminToken) throw new Error('ERP session expired. Sign in again.');return adminToken; }
 // Diagnose Admin-only transport failures without altering the shared ERP API layer.
 // Never automatically replay writes: a dropped connection may occur after commit.
@@ -30,7 +32,18 @@ export async function loadMyAccess() {
     throw error;
   }
 }
-export const loadWorkflowRuntime=()=>call('erp_admin_active_workflow');
+export async function loadWorkflowRuntime(){
+ const token=mustToken(),epoch=workflowEpoch;
+ if(pendingWorkflow?.token===token&&pendingWorkflow.epoch===epoch)return pendingWorkflow.promise;
+ const promise=call('erp_admin_active_workflow');
+ const entry={token,epoch,promise};pendingWorkflow=entry;
+ try{return await promise;}finally{if(pendingWorkflow===entry)pendingWorkflow=null;}
+}
+async function changePublishedWorkflow(name,args={}){
+ // A read started before publication must never be reused after it.
+ workflowEpoch++;pendingWorkflow=null;
+ try{return await call(name,args);}finally{workflowEpoch++;pendingWorkflow=null;}
+}
 export const loadAdminDashboard=()=>call('erp_admin_dashboard');
 export const saveDepartment=(department)=>call('erp_admin_save_department',{
   p_id:department.id||null,p_code:department.code,p_name:department.name,
@@ -58,10 +71,10 @@ export const saveTemplate=(template)=>call('erp_admin_save_template',{
   p_id:template.id||null,p_name:template.name,p_description:template.description||'',
   p_edges:template.edges||[],p_expected_version:template.id?template.version:null,
 });
-export const publishTemplate=(template)=>call('erp_admin_publish_template',{
+export const publishTemplate=(template)=>changePublishedWorkflow('erp_admin_publish_template',{
   p_id:template.id,p_expected_version:template.version,
 });
-export const unpublishTemplate=()=>call('erp_admin_reset_workflow');
+export const unpublishTemplate=()=>changePublishedWorkflow('erp_admin_reset_workflow');
 export const registerStorage=(mapping)=>call('erp_admin_map_storage',{
   p_key:mapping.storage_key,p_page:mapping.page_name,p_key_index:Number(mapping.record_key_index)||0,p_status_index:Number.isInteger(Number(mapping.status_index))?Number(mapping.status_index):-1,
 });

@@ -8,6 +8,7 @@ const committed = new Map();
 let accessToken = '';
 let sessionRevision = 0;
 let initialized = false;
+let pendingHydration = null;
 /** @type {Promise<unknown>} Queue preserves each operation result and rejection. */
 let writeQueue = Promise.resolve();
 let writeErrors = [];
@@ -24,6 +25,7 @@ export function setCloudAccessToken(token = '') {
   accessToken = token;
   sessionRevision++;
   initialized = false;
+  pendingHydration = null;
   cache.clear();
   committed.clear();
   writeQueue = Promise.resolve();
@@ -58,18 +60,35 @@ export async function initializeCloudStore(token) {
   }
   setCloudAccessToken(token || '');
   const revision=sessionRevision;
-  if (initialized) await flushCloudWrites();
-  assertSession(revision);
-  const rows = await rpc('erp_get_ui_state', {}, { accessToken });
-  assertSession(revision);
-  cache.clear();
-  committed.clear();
-  for (const row of rows || []) { cache.set(row.storage_key, row.payload); committed.set(row.storage_key, row.payload); }
-  writeErrors = [];
-  initialized = true;
-  emit('erp-cloud-ready');
-  emit('erp-cloud-change', { type: 'hydrate' });
-  return cache.size;
+  if(pendingHydration?.revision===revision)return pendingHydration.promise;
+  const hydrate=async()=>{
+    // Do not replace an optimistic or newly committed snapshot with a read
+    // that started before a local write. Re-read once after that write settles.
+    for(let attempt=0;attempt<2;attempt++){
+      const queueAtStart=writeQueue;
+      if(initialized)await flushCloudWrites();
+      assertSession(revision);
+      if(queueAtStart!==writeQueue)continue;
+      const rows=await rpc('erp_get_ui_state', {}, { accessToken });
+      assertSession(revision);
+      if(queueAtStart!==writeQueue)continue;
+      if(!Array.isArray(rows))throw new Error('Invalid ERP data response. Existing records were retained.');
+      const next=new Map(rows.map(row=>[row.storage_key,row.payload]));
+      cache.clear();
+      committed.clear();
+      for(const [key,value] of next){cache.set(key,value);committed.set(key,value);}
+      writeErrors=[];
+      initialized=true;
+      emit('erp-cloud-ready');
+      emit('erp-cloud-change',{type:'hydrate'});
+      return cache.size;
+    }
+    throw new Error('ERP data changed during refresh. Existing records were retained; retry after saving completes.');
+  };
+  const promise=hydrate();
+  const entry={revision,promise};
+  pendingHydration=entry;
+  try{return await promise;}finally{if(pendingHydration===entry)pendingHydration=null;}
 }
 
 export function readCloudValue(key, fallback) {

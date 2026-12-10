@@ -1,0 +1,132 @@
+/* FR25: isolated document preview and print-only layout; no ordinary screen changes. */
+html:has(.erp-print-sheet), body:has(.erp-print-sheet), #root:has(.erp-print-sheet) {
+  height: auto !important;
+  min-height: 100%;
+  overflow: visible !important;
+}
+.erp-print-sheet {
+  box-sizing: border-box;
+  width: calc(100% - 24px);
+  max-width: 210mm;
+  min-height: 297mm;
+  margin: 16px auto;
+  padding: 12mm;
+  box-shadow: 0 2px 14px #172b4120;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.erp-print-sheet header { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.erp-print-sheet header > div { min-width: 0; overflow-wrap: anywhere; }
+.erp-print-sheet header > div:last-child { text-align: right; }
+.erp-print-sheet header h1 { font-size: 17px; line-height: 1.2; }
+.erp-print-sheet header strong { font-size: 16px; }
+.erp-print-meta { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: 10px; }
+.erp-print-meta > div { min-width: 0; overflow-wrap: anywhere; }
+.erp-print-sheet table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: collapse; }
+.erp-print-sheet :is(th, td) { padding: 5px 3px; overflow-wrap: anywhere; white-space: normal; font-variant-numeric: tabular-nums; }
+.erp-print-sheet th:nth-child(1) { width: 3%; }
+.erp-print-sheet th:nth-child(2) { width: 9%; }
+.erp-print-sheet th:nth-child(3) { width: 19%; }
+.erp-print-sheet th:nth-child(4) { width: 8%; }
+.erp-print-sheet th:nth-child(5), .erp-print-sheet th:nth-child(6) { width: 5%; }
+.erp-print-sheet th:nth-child(7) { width: 8%; }
+.erp-print-sheet th:nth-child(8) { width: 10%; }
+.erp-print-sheet th:nth-child(9), .erp-print-sheet th:nth-child(10) { width: 8%; }
+.erp-print-sheet th:nth-child(11) { width: 6%; }
+.erp-print-sheet th:nth-child(12) { width: 11%; }
+.erp-print-sheet :is(th, td):nth-child(1), .erp-print-sheet :is(th, td):nth-child(4), .erp-print-sheet :is(th, td):nth-child(6) { text-align: center; }
+.erp-print-sheet :is(th, td):nth-child(5), .erp-print-sheet :is(th, td):nth-child(n+7) { text-align: right; }
+.erp-print-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 36%); gap: 16px; }
+.erp-print-summary > div { min-width: 0; overflow-wrap: anywhere; }
+.erp-print-summary p { margin: 5px 0; }
+.erp-print-summary > div:last-child p { align-items: baseline; }
+.erp-print-summary > div:last-child b { text-align: right; }
+.erp-print-sheet footer { gap: 16px; margin-top: 42px; }
+@media screen and (max-width: 560px) {
+  .erp-print-sheet { padding: 16px 10px; min-height: 0; font-size: 9px; }
+  .erp-print-sheet header strong, .erp-print-sheet header h1 { font-size: 13px; }
+  .erp-print-meta { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .erp-print-summary { grid-template-columns: minmax(0,1fr); }
+}
+@page erp-document { size: A4 portrait; margin: 12mm; }
+@page erp-report { size: A4 landscape; margin: 10mm; }
+@media print {
+  html, body, #root, .app-shell, .workspace, .page-transition-shell,
+  .page-transition-shell > .content, .process-document-panel,
+  .page-transition-shell > .process-workspace {
+    height: auto !important; min-height: 0 !important; max-height: none !important;
+    width: 100% !important; min-width: 0 !important; max-width: none !important;
+    overflow: visible !important; margin: 0 !important; padding: 0 !important;
+    background: white !important; box-shadow: none !important;
+  }
+  .app-shell, .workspace, .page-transition-shell { display: block !important; position: static !important; transform: none !important; }
+  /* Printing can happen during the initial route transition animation. */
+  #root *, #root *::before, #root *::after { animation: none !important; transition: none !important; }
+  .app-shell, .workspace, .page-transition-shell, .page-transition-shell > .content,
+  .process-print-copy, .generated-report-sheet { opacity: 1 !important; transform: none !important; }
+  .topbar, .premium-topbar, .sidebar, .premium-sidebar, .app-footer, .page-footer-note,
+  .notification-drawer, .operation-feedback, .modal-backdrop, .process-fetch-backdrop, .command-palette,
+  .erp-print-controls, .exact-report-buttons, .report-filter-panel, .exact-report-filter,
+  .customer-table-controls, .data-table-foot, .pagination, .sheet-refresh { display: none !important; }
+  .erp-print-sheet, .process-print-copy { page: erp-document; }
+  .erp-print-sheet { width: 100% !important; min-height: 0 !important; max-width: none !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; font-size: 8.5pt; }
+  .erp-print-sheet header { padding-bottom: 10px; }
+  .erp-print-sheet header strong { font-size: 12pt; }
+  .erp-print-sheet header h1 { font-size: 13pt; }
+  .erp-print-meta { padding: 12px 0; }
+  .erp-print-summary { margin-top: 12px; }
+  .erp-print-sheet footer { margin-top: 34px; }
+  .erp-print-sheet table, .process-print-copy table, .exact-report-page .live-report-table {
+    width: 100% !important; min-width: 0 !important; max-width: 100% !important;
+    border-collapse: collapse !important; table-layout: fixed !important;
+  }
+  .erp-print-sheet thead, .process-print-copy thead, .exact-report-page thead { display: table-header-group !important; }
+  .erp-print-sheet tbody, .process-print-copy tbody, .exact-report-page tbody { display: table-row-group !important; }
+  .erp-print-sheet tr, .process-print-copy tr, .exact-report-page tr { break-inside: avoid; page-break-inside: avoid; }
+  .erp-print-sheet :is(th, td), .process-print-copy :is(th, td), .exact-report-page .live-report-table :is(th, td) {
+    box-sizing: border-box; min-width: 0 !important; max-width: none !important; height: auto !important;
+    position: static !important; white-space: normal !important; overflow: visible !important;
+    overflow-wrap: anywhere !important; word-break: normal !important; text-overflow: clip !important;
+    padding: 4px 3px !important; font-size: 8pt !important; line-height: 1.25 !important;
+    vertical-align: top; border: 1px solid #b7c2ce !important;
+  }
+  .erp-print-sheet th, .process-print-copy th, .exact-report-page .live-report-table th { background: #eef3f7 !important; color: #172b41 !important; print-color-adjust: exact; }
+  .erp-print-sheet header, .erp-print-meta, .erp-print-sheet footer { break-inside: avoid; }
+  .erp-print-summary { break-inside: auto; }
+  .erp-print-summary > div:last-child { break-inside: avoid; }
+  .process-workspace.process-view .process-print-copy { display: block !important; margin: 0 !important; padding: 0 !important; font: 9pt/1.4 Arial,sans-serif; color: #172b41; }
+  .process-print-copy h1 { font-size: 15pt; margin: 0 0 8pt; }
+  .process-print-copy p { margin: 4pt 0; overflow-wrap: anywhere; }
+  .process-print-copy h2 { font-size: 12pt; break-after: avoid; }
+  .erp-print-sheet td:not(:nth-child(3)), .process-print-copy td:not(:nth-child(3)) {
+    font-size: 7pt !important; padding-left: 2px !important; padding-right: 2px !important;
+    font-variant-numeric: tabular-nums;
+  }
+  .process-print-copy th:nth-child(1) { width: 3%; }
+  .process-print-copy th:nth-child(2) { width: 8%; }
+  .process-print-copy th:nth-child(3) { width: 17%; }
+  .process-print-copy th:nth-child(4), .process-print-copy th:nth-child(5) { width: 5%; }
+  .process-print-copy th:nth-child(6) { width: 8%; }
+  .process-print-copy th:nth-child(7) { width: 7%; }
+  .process-print-copy th:nth-child(8), .process-print-copy th:nth-child(9), .process-print-copy th:nth-child(10) { width: 6%; }
+  .process-print-copy th:nth-child(11), .process-print-copy th:nth-child(13) { width: 10%; }
+  .process-print-copy th:nth-child(12) { width: 9%; }
+  .process-print-copy :is(th, td):nth-child(4), .process-print-copy :is(th, td):nth-child(n+6) { text-align: right; }
+  .process-print-copy dl { display: grid; grid-template-columns: 30% minmax(0,1fr); gap: 4pt 8pt; }
+  .process-print-copy dt, .process-print-copy dd { margin: 0; overflow-wrap: anywhere; }
+  .process-print-copy dt { font-weight: bold; }
+  .exact-report-page { page: erp-report; display: block !important; }
+  .exact-report-page > h1 { margin: 0 0 10px !important; color: #172b41 !important; font-size: 14pt !important; }
+  .exact-report-page > .data-notice, .exact-report-page .exact-report-fields, .exact-report-page .report-generate-placeholder { display: none !important; }
+  .exact-report-page .generated-report-sheet, .exact-report-page .live-report-table-wrap, .exact-report-page .table-wrap {
+    display: block !important; height: auto !important; min-height: 0 !important; max-height: none !important;
+    width: 100% !important; min-width: 0 !important; max-width: none !important; overflow: visible !important;
+    margin: 0 !important; padding: 0 !important; box-shadow: none !important; border: 0 !important;
+  }
+  .exact-report-page .live-report-table th:first-child { width: 4%; }
+  .exact-report-page .live-report-table .link-button { display: inline !important; font: inherit !important; color: inherit !important; padding: 0 !important; border: 0 !important; white-space: normal !important; overflow-wrap: anywhere !important; text-decoration: none !important; }
+  .exact-report-page .live-report-table .status-pill { display: inline !important; font: inherit !important; padding: 0 !important; color: inherit !important; background: transparent !important; }
+}
+@media print {
+  .exact-report-page .exact-report-parameters { display: none !important; }
+}

@@ -1,5 +1,5 @@
 import {sourceLineHsn} from './process-fetch.js';
-import React,{useEffect,useMemo} from 'react';
+import React,{useEffect,useMemo,useRef} from 'react';
 import {processDocuments} from './process-store.js';
 import {lineAmounts,documentAmounts} from './process-rules.js';
 import './process-print.css';
@@ -31,7 +31,11 @@ export function ProcessPrintPage({configs,canView}){
  try{module=decodeURIComponent(segments[0]||'');reference=decodeURIComponent(segments.slice(1).join('/')||'');}catch{return <main role="alert">Invalid print URL.</main>}
  const permitted=allowed.has(module)&&canView(module);
  const doc=useMemo(()=>permitted?processDocuments(module,configs).find(item=>item.number===reference):null,[module,reference,configs,permitted]);
- useEffect(()=>{if(!doc)return;const timer=window.setTimeout(()=>window.print(),350);return()=>window.clearTimeout(timer);},[doc]);
+ const printedReference=useRef('');
+ useEffect(()=>{if(!doc)return;const key=`${module}/${reference}`;if(printedReference.current===key)return;
+  const timer=window.setTimeout(()=>{printedReference.current=key;window.print();},350);
+  return()=>window.clearTimeout(timer);
+ },[doc,module,reference]);
  if(!permitted)return <main className="erp-print-error" role="alert">You do not have permission to print this document.</main>;
  if(!doc)return <main className="erp-print-error" role="alert">Document not found in the authenticated ERP records. Return to its register and try again.</main>;
  const calculated=documentAmounts(doc),total=doc.legacy?Number(doc.total||0):calculated.gross;

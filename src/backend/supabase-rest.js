@@ -230,10 +230,23 @@ export async function deleteRows(table, filterQuery, options = {}) {
   });
 }
 
+// Remember a missing optional migration only for this loaded browser instance.
+let scopedStateReadAvailable=true;
 /** @param {{accessToken?: string, timeoutMs?: number, storageKeys?: string[], dispatchTimeout?: boolean}} [options] */
 export async function rpc(functionName, args = {}, options = {}) {
   const { accessToken, timeoutMs, storageKeys, dispatchTimeout } = options;
   if (!/^[a-z0-9_]+$/i.test(functionName)) throw new Error('Invalid function name.');
+  // The optional FR25 read RPC filters before evaluating the existing module
+  // access predicates and returning JSON. Keep full hydration and write RPCs unchanged.
+  if(functionName==='erp_get_ui_state'&&scopedStateReadAvailable&&storageKeys?.length&&storageKeys.length<=500&&storageKeys.every(key=>typeof key==='string')){
+    try{return await request('/rest/v1/rpc/erp_get_ui_state_sections_fr25',{
+      method:'POST',headers:headers(accessToken),body:JSON.stringify({p_storage_keys:[...new Set(storageKeys)]}),...(timeoutMs?{timeoutMs}:{})
+    });}catch(error){
+      if(error.status!==404||error.code!=='PGRST202')throw error;
+      scopedStateReadAvailable=false;
+      // Only a missing signature permits the legacy filtered read. No write replay.
+    }
+  }
   const filter=functionName==='erp_get_ui_state'&&storageKeys?.length?`?storage_key=${encodeURIComponent(`in.(${storageKeys.map(key=>JSON.stringify(key)).join(',')})`)}`:'';
   const send=name=>request(`/rest/v1/rpc/${name}${filter}`, {
     method: 'POST',

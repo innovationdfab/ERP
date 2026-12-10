@@ -7,6 +7,7 @@ import {matchesSearch,withinDateRange,dateRangeIssue,reportParameterMatches} fro
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { showNotice as alert, askConfirmation as confirm, InAppDialogHost } from './in-app-dialog.jsx';
 import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import {
   Archive, Bell, Boxes, Briefcase, Building, Building2, CalendarDays, CheckCircle2,
   ChevronDown, ChevronRight, ArrowLeft, CircleSlash, ClipboardList, Clock3, Cog, CreditCard,
@@ -39,7 +40,7 @@ import './admin-preview.css';
 import { setAdminToken, loadMyAccess, loadWorkflowRuntime, loadWorkspaceActivity, loadWorkspaceTransactions } from './admin-api.js';
 import { canAccess as canAdminAccess } from './admin-permissions.js';
 import { restorePreviousErpDataOnce, getRestoredDataStatus } from './restored-seed-data.js';
-import { initializeCloudStore, setCloudAccessToken, exportCloudSnapshot, flushCloudWrites, resetCloudWriteErrors, writeCloudValueConfirmed, writeCloudBatchConfirmed, restoreCloudSectionsConfirmed } from './backend/cloud-store.js';
+import { initializeCloudStore, setCloudAccessToken, readCloudValue, exportCloudSnapshot, flushCloudWrites, resetCloudWriteErrors, writeCloudValueConfirmed, writeCloudBatchConfirmed, restoreCloudSectionsConfirmed } from './backend/cloud-store.js';
 import { findRecord, recordToObject, validateConnectedRecord, resolveWorkflowContext, validateProductionProgress, receiptPostingStatus, canRejectProductionDocument, nextProductionStatus } from './workflow-integrity.js';
 import { describeDocument, documentReportRows, fetchConflict, hasDocumentValue, invoiceColumns } from './document-data.js';
 import { referenceFetchValues, dispatchInvoiceSource, referenceSelectionConflict, sourceProvenance, verifyDispatchInvoice, activeSource } from './document-fetch.js';
@@ -61,11 +62,12 @@ import { actualEntryFields, referenceForms, referenceDefaults, transactionHeader
 import { extensionPages } from './erp-extensions.js';
 import { ErpExtensions } from './erp-extensions.jsx';
 import { ReferenceField, ReferenceAttachments, ReferenceFetch, TransactionEditor, TransactionValues } from './reference-form-controls.jsx';
+import './print-layout.css';
 
 const groups = [];
 
 const uniqueText = values => [...new Set(values.flatMap(value => Array.isArray(value) ? value : [value]).map(value => String(value ?? '').trim()).filter(value => value && value !== '-'))];
-const cloudSection = key => exportCloudSnapshot()[key];
+const cloudSection = key => readCloudValue(key,undefined);
 const arrayRows = key => { const value=cloudSection(key); return Array.isArray(value) ? visibleRows(key,value) : []; };
 const objectRows = key => { const value=cloudSection(key); return value && typeof value==='object' && !Array.isArray(value) ? value : {}; };
 const valuesAt = (key,indexes=[0]) => arrayRows(key).flatMap(row => Array.isArray(row) ? indexes.map(index=>row[index]) : []);
@@ -386,7 +388,8 @@ function App(){
   const allowAdminPreview=canUseLocalAdminPreview(import.meta.env.DEV,window.location.hostname);
   const [adminAccess,setAdminAccess]=useState(null);
   const [workflowOverrides,setWorkflowOverrides]=useState({});
-  const refreshActiveWorkflow=async()=>{const edges=await loadWorkflowRuntime();setWorkflowOverrides(Object.fromEntries((Array.isArray(edges)?edges:[]).map(edge=>[edge.source_page,edge])));};
+  const workflowRequestId=useRef(0);
+  const refreshActiveWorkflow=async()=>{const id=++workflowRequestId.current;const edges=await loadWorkflowRuntime();if(id===workflowRequestId.current)setWorkflowOverrides(Object.fromEntries((Array.isArray(edges)?edges:[]).map(edge=>[edge.source_page,edge])));};
   const establishAdminAccess=async token=>{
     setAdminToken(token);
     // Employee identity and active ERP role are mandatory. A missing optional
@@ -545,16 +548,17 @@ function App(){
   // This is read-only and does not touch existing records or change page state.
   useEffect(()=>{
     if(!authenticated)return;
-    let disposed=false;
+    let pending=false,lastCompleted=0;
     const sync=()=>{
-      if(document.visibilityState!=='visible')return;
-      loadWorkflowRuntime().then(edges=>{
-        if(!disposed)setWorkflowOverrides(Object.fromEntries((Array.isArray(edges)?edges:[]).map(edge=>[edge.source_page,edge])));
-      }).catch(()=>{/* Keep last verified workflow on temporary connection errors. */});
+      if(document.visibilityState!=='visible'||pending||Date.now()-lastCompleted<1500)return;
+      pending=true;
+      refreshActiveWorkflow().then(()=>{lastCompleted=Date.now();})
+        .catch(()=>{/* Keep last verified workflow on temporary connection errors. */})
+        .finally(()=>{pending=false;});
     };
     window.addEventListener('focus',sync);
     document.addEventListener('visibilitychange',sync);
-    return()=>{disposed=true;window.removeEventListener('focus',sync);document.removeEventListener('visibilitychange',sync)};
+    return()=>{workflowRequestId.current++;window.removeEventListener('focus',sync);document.removeEventListener('visibilitychange',sync)};
   },[authenticated]);
   useEffect(()=>{if(!booting)return;const timer=setTimeout(()=>setBooting(false),520);return()=>clearTimeout(timer)},[booting]);
   const profileRef=useRef(null);
@@ -1699,6 +1703,7 @@ function LiveReportPage({reportKey,access}){
   const config=liveReportConfigs[reportKey],layout=liveReportLayouts[reportKey]||{title:config.title||reportKey,params:[]};
   const initialValues=Object.fromEntries(layout.params.map(p=>[p.key,p.value||'']));
   const [values,setValues]=useState(initialValues);const [generated,setGenerated]=useState(true);const [generation,setGeneration]=useState(1);const [search,setSearch]=useState('');const [entries,setEntries]=useState(10);const [page,setPage]=useState(1);const [selected,setSelected]=useState(null);
+  const [printing,setPrinting]=useState(false);
   const lastReportKey=useRef(reportKey);
   useEffect(()=>{if(lastReportKey.current===reportKey)return;lastReportKey.current=reportKey;setValues(initialValues);setGenerated(true);setGeneration(value=>value+1);setSearch('');setPage(1)},[reportKey]);
   const auditReport=reportKey==='User Wise Transactions List';
@@ -1728,8 +1733,18 @@ function LiveReportPage({reportKey,access}){
     &&layout.params.every(param=>reportParameterMatches(reportKey,config.columns,row,param,values[param.key])));
   const pages=Math.max(1,Math.ceil(filtered.length/entries));const activePage=Math.min(page,pages);const shown=filtered.slice((activePage-1)*entries,activePage*entries);
   useEffect(()=>{setPage(1)},[search,entries]);
+  // Expand only for the print operation, not the interactive paged table.
+  const printable=canCalculate&&generated&&!loadingAudit&&!auditError&&canAdminAccess(access,reportKey,'export');
+  useEffect(()=>{
+    const before=()=>{if(printable)flushSync(()=>setPrinting(true));};
+    const after=()=>flushSync(()=>setPrinting(false));
+    window.addEventListener('beforeprint',before);window.addEventListener('afterprint',after);
+    return()=>{window.removeEventListener('beforeprint',before);window.removeEventListener('afterprint',after);};
+  },[printable]);
+  const printReport=()=>{if(!printable)return;flushSync(()=>setPrinting(true));try{window.print();}catch(error){setPrinting(false);alert(error.message||'Print could not be opened.');}};
+  const reportPrintRows=printing?filtered:shown;
   const generate=()=>{if(parameterError)return;setGenerated(true);setGeneration(value=>value+1);setPage(1);};
-  return <main className="content page-shell live-report-page exact-report-page"><h1>{layout.title}</h1><p className="data-notice">Live report · rows are loaded from the Supabase-backed ERP records. Reports load automatically with their default parameters. Use Generate Report to refresh after changing parameters. No demonstration rows are generated.</p>{!generated&&<p className="data-notice" role="status">Select the report parameters, then press Generate Report to display records. The blank area does not mean records are missing.</p>}{!canCalculate&&<p className="data-notice" role="status">This report requires view access to its source transactions.</p>}{isRangedStockReport(reportKey)&&<p className="data-notice">Dated reports exclude undated movements. Balances are blank where undated movements prevent an accurate total.</p>}{parameterError&&<p role="alert" className="transaction-editor-error">{parameterError}</p>}{auditError&&<p className="transaction-editor-error" role="alert">{auditError}</p>}<div className="divider"/><section className="exact-report-parameters"><div className="exact-report-fields">{layout.params.map(param=><label key={param.key}><span>{param.label}</span><div className={`report-param-input ${param.kind==='lookup'?'lookup':''}`}><DatabaseSuggestInput label={param.label} type={param.kind==='date'?'date':'text'} value={param.kind==='date'?isoDate(values[param.key]):(values[param.key]||'')} onChange={e=>{setPage(1);setValues(v=>({...v,[param.key]:e.target.value}))}}/>{param.kind==='date'?<CalendarDays size={14}/>:param.kind==='lookup'?<Search size={14}/>:null}</div></label>)}</div><div className="exact-report-rule"/><div className="exact-report-buttons"><button className="action-pill blue" onClick={generate} disabled={!canCalculate||!!parameterError}><FileText size={14}/> Generate Report</button><button className="action-pill blue" disabled={!canCalculate||!generated||loadingAudit||Boolean(auditError)||!canAdminAccess(access,reportKey,'export')} onClick={()=>window.print()}><FileText size={14}/> Print Report</button><button className="action-pill blue" disabled={!canCalculate||!generated||loadingAudit||Boolean(auditError)||!canAdminAccess(access,reportKey,'export')} onClick={()=>downloadCsv(`${layout.title}.csv`,config.columns,generated?filtered:[])}><FileSpreadsheet size={14}/> Export CSV</button></div></section>{!generated?<div className="report-generate-placeholder">Select parameters and click "Generate"</div>:<section className="card live-report-sheet generated-report-sheet" data-generated-report aria-busy={loadingAudit}><div className="customer-sheet-title"><span>{layout.title}</span><RefreshCw size={17}/></div><div className="customer-table-controls"><label>Show <select value={entries} onChange={e=>{setEntries(Number(e.target.value));setPage(1)}}><option>10</option><option>25</option><option>50</option><option>100</option></select> entries</label><label>Search: <input value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}}/></label></div><div className="table-wrap live-report-table-wrap"><table className="live-report-table"><thead><tr><th>SI.No</th>{config.columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{shown.length?shown.map((row,i)=><tr key={`${reportKey}-${i}`}><td>{(page-1)*entries+i+1}</td>{row.map((v,ci)=><td key={ci}>{ci===0?<button className="link-button" onClick={()=>setSelected(row)}>{v}</button>:/Status|Disposition/.test(config.columns[ci])?<span className={`status-pill ${String(v).includes('PENDING')?'rejected':'approved'}`}>{v}</span>:v}</td>)}</tr>):<tr><td colSpan={config.columns.length+1} className="empty-cell">{loadingAudit?'Loading transaction history…':auditError?'Transaction history is unavailable.':'No matching records found'}</td></tr>}</tbody></table></div><div className="data-table-foot"><span>Showing {filtered.length?(page-1)*entries+1:0} to {Math.min(page*entries,filtered.length)} of {filtered.length} entries</span><div className="pagination"><button disabled={page===1} onClick={()=>setPage(p=>p-1)}>Previous</button>{Array.from({length:Math.min(5,pages)},(_,i)=>i+1).map(p=><button key={p} className={page===p?'active':''} onClick={()=>setPage(p)}>{p}</button>)}{pages>5&&<span>… {pages}</span>}<button disabled={page===pages} onClick={()=>setPage(p=>p+1)}>Next</button></div></div></section>}{selected&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setSelected(null)}><div className="erp-modal report-detail-modal"><div className="modal-head"><div><h2>{layout.title} Details</h2><p>{selected[0]}</p></div><button className="icon-btn dark" onClick={()=>setSelected(null)}><X size={20}/></button></div><div className="report-detail-grid">{config.columns.map((c,i)=><div key={c}><span>{c}</span><b>{selected[i]}</b></div>)}</div><div className="modal-actions"><button className="action-pill gray" onClick={()=>setSelected(null)}>Close</button></div></div></div>}<div className="page-footer-note"><span>DFAB Stainless Systems Pvt Ltd Version 1.4 - Inode Technologies Pvt. Ltd.,</span><span>User Manual · Terms & Conditions</span></div></main>
+  return <main className="content page-shell live-report-page exact-report-page"><h1>{layout.title}</h1><p className="data-notice">Live report · rows are loaded from the Supabase-backed ERP records. Reports load automatically with their default parameters. Use Generate Report to refresh after changing parameters. No demonstration rows are generated.</p>{!generated&&<p className="data-notice" role="status">Select the report parameters, then press Generate Report to display records. The blank area does not mean records are missing.</p>}{!canCalculate&&<p className="data-notice" role="status">This report requires view access to its source transactions.</p>}{isRangedStockReport(reportKey)&&<p className="data-notice">Dated reports exclude undated movements. Balances are blank where undated movements prevent an accurate total.</p>}{parameterError&&<p role="alert" className="transaction-editor-error">{parameterError}</p>}{auditError&&<p className="transaction-editor-error" role="alert">{auditError}</p>}<div className="divider"/><section className="exact-report-parameters"><div className="exact-report-fields">{layout.params.map(param=><label key={param.key}><span>{param.label}</span><div className={`report-param-input ${param.kind==='lookup'?'lookup':''}`}><DatabaseSuggestInput label={param.label} type={param.kind==='date'?'date':'text'} value={param.kind==='date'?isoDate(values[param.key]):(values[param.key]||'')} onChange={e=>{setPage(1);setValues(v=>({...v,[param.key]:e.target.value}))}}/>{param.kind==='date'?<CalendarDays size={14}/>:param.kind==='lookup'?<Search size={14}/>:null}</div></label>)}</div><div className="exact-report-rule"/><div className="exact-report-buttons"><button className="action-pill blue" onClick={generate} disabled={!canCalculate||!!parameterError}><FileText size={14}/> Generate Report</button><button className="action-pill blue" disabled={!canCalculate||!generated||loadingAudit||Boolean(auditError)||!canAdminAccess(access,reportKey,'export')} onClick={printReport}><FileText size={14}/> Print Report</button><button className="action-pill blue" disabled={!canCalculate||!generated||loadingAudit||Boolean(auditError)||!canAdminAccess(access,reportKey,'export')} onClick={()=>downloadCsv(`${layout.title}.csv`,config.columns,generated?filtered:[])}><FileSpreadsheet size={14}/> Export CSV</button></div></section>{!generated?<div className="report-generate-placeholder">Select parameters and click "Generate"</div>:<section className="card live-report-sheet generated-report-sheet" data-generated-report aria-busy={loadingAudit}><div className="customer-sheet-title"><span>{layout.title}</span><RefreshCw size={17}/></div><div className="customer-table-controls"><label>Show <select value={entries} onChange={e=>{setEntries(Number(e.target.value));setPage(1)}}><option>10</option><option>25</option><option>50</option><option>100</option></select> entries</label><label>Search: <input value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}}/></label></div><div className="table-wrap live-report-table-wrap"><table className="live-report-table"><thead><tr><th>SI.No</th>{config.columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{reportPrintRows.length?reportPrintRows.map((row,i)=><tr key={`${reportKey}-${i}`}><td>{(printing?0:(activePage-1)*entries)+i+1}</td>{row.map((v,ci)=><td key={ci}>{ci===0?<button className="link-button" onClick={()=>setSelected(row)}>{v}</button>:/Status|Disposition/.test(config.columns[ci])?<span className={`status-pill ${String(v).includes('PENDING')?'rejected':'approved'}`}>{v}</span>:v}</td>)}</tr>):<tr><td colSpan={config.columns.length+1} className="empty-cell">{loadingAudit?'Loading transaction history…':auditError?'Transaction history is unavailable.':'No matching records found'}</td></tr>}</tbody></table></div><div className="data-table-foot"><span>Showing {filtered.length?(page-1)*entries+1:0} to {Math.min(page*entries,filtered.length)} of {filtered.length} entries</span><div className="pagination"><button disabled={page===1} onClick={()=>setPage(p=>p-1)}>Previous</button>{Array.from({length:Math.min(5,pages)},(_,i)=>i+1).map(p=><button key={p} className={page===p?'active':''} onClick={()=>setPage(p)}>{p}</button>)}{pages>5&&<span>… {pages}</span>}<button disabled={page===pages} onClick={()=>setPage(p=>p+1)}>Next</button></div></div></section>}{selected&&<div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setSelected(null)}><div className="erp-modal report-detail-modal"><div className="modal-head"><div><h2>{layout.title} Details</h2><p>{selected[0]}</p></div><button className="icon-btn dark" onClick={()=>setSelected(null)}><X size={20}/></button></div><div className="report-detail-grid">{config.columns.map((c,i)=><div key={c}><span>{c}</span><b>{selected[i]}</b></div>)}</div><div className="modal-actions"><button className="action-pill gray" onClick={()=>setSelected(null)}>Close</button></div></div></div>}<div className="page-footer-note"><span>DFAB Stainless Systems Pvt Ltd Version 1.4 - Inode Technologies Pvt. Ltd.,</span><span>User Manual · Terms & Conditions</span></div></main>
 }
 
 function LegacyLiveReportPage({reportKey}){

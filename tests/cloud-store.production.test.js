@@ -273,3 +273,21 @@ test('FR23 confirmed invoice release stays successful if the optional read-back 
  globalThis.__erpProductionTestRpc=async(name,args,options)=>{if(name==='erp_commit_process')writes++;if(name==='erp_get_ui_state')throw Object.assign(Error('Cannot reach Supabase (Failed to fetch)'),{uncertainWrite:true});return original(name,args,options);};
  try{const result=await commitProcessChanges({[key]:{[number]:{...old,status:'RELEASED',history:[{status:'RELEASED',action:'save'}]}}},initial,'save');assert.equal(result[key][number].status,'RELEASED');assert.equal(mock.saved.get(key)[number].status,'RELEASED');assert.equal(writes,1);assert.ok(events.some(e=>e.type==='erp-operation-feedback'&&e.detail.title==='Released'));assert.ok(!events.some(e=>e.type==='erp-storage-error'));await flushCloudWrites();}finally{setCloudAccessToken('');globalThis.window=oldWindow;}
 });
+
+test('FR25 concurrent hydration shares one database read and a later explicit hydration is fresh',async()=>{
+ setCloudAccessToken('');const mock=createRpc({'dfab-erp-test':[1]});const original=globalThis.__erpProductionTestRpc;let release;
+ const gate=new Promise(resolve=>{release=resolve;});let reads=0;
+ globalThis.__erpProductionTestRpc=async(name,params,options)=>{if(name==='erp_get_ui_state'){reads++;await gate;}return original(name,params,options);};
+ try{const first=initializeCloudStore('fr25-user'),second=initializeCloudStore('fr25-user');assert.equal(reads,1);release();assert.deepEqual(await Promise.all([first,second]),[1,1]);mock.saved.set('dfab-erp-test',[2]);await initializeCloudStore('fr25-user');assert.equal(reads,2);assert.deepEqual(readCloudValue('dfab-erp-test'),[2]);}finally{setCloudAccessToken('');}
+});
+test('FR25 stale full-state response cannot overwrite a save that started during hydration',async()=>{
+ setCloudAccessToken('');const mock=createRpc({'dfab-erp-test':[1]});await initializeCloudStore('fr25-user');const original=globalThis.__erpProductionTestRpc;let release,started,reads=0;
+ const gate=new Promise(resolve=>{release=resolve;});const readStarted=new Promise(resolve=>{started=resolve;});
+ globalThis.__erpProductionTestRpc=async(name,params,options)=>{if(name==='erp_get_ui_state'&&++reads===1){const old=await original(name,params,options);started();await gate;return old;}return original(name,params,options);};
+ try{const refresh=initializeCloudStore('fr25-user');await readStarted;writeCloudValue('dfab-erp-test',[2]);await flushCloudWrites();release();await refresh;assert.equal(reads,2);assert.deepEqual(readCloudValue('dfab-erp-test'),[2]);assert.deepEqual(mock.saved.get('dfab-erp-test'),[2]);}finally{setCloudAccessToken('');}
+});
+test('FR25 switching identities during full hydration never publishes the prior identity snapshot',async()=>{
+ setCloudAccessToken('');let release;const gate=new Promise(resolve=>{release=resolve;});let count=0;
+ globalThis.__erpProductionTestRpc=async()=>{if(++count===1){await gate;return [{storage_key:'dfab-private',payload:['old-user']}];}return [{storage_key:'dfab-private',payload:['new-user']}];};
+ try{const old=initializeCloudStore('fr25-old');const oldRejection=assert.rejects(old,/session changed/i);await initializeCloudStore('fr25-new');release();await oldRejection;assert.deepEqual(readCloudValue('dfab-private'),['new-user']);}finally{setCloudAccessToken('');}
+});
