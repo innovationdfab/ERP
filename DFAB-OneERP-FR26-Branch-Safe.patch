@@ -1,0 +1,317 @@
+diff --git a/FR26-MASTER-TEST-READINESS.sql b/FR26-MASTER-TEST-READINESS.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1edda631a40566eedd94706890e27afcf59d45b
+--- /dev/null
++++ b/FR26-MASTER-TEST-READINESS.sql
+@@ -0,0 +1,35 @@
++-- FR26: read-only live master and purchase-test readiness audit.
++-- No INSERT, UPDATE, DELETE, approvals, new PO, or restore operations.
++-- Export results as CSV. Organization IDs keep all joins within each organization.
++WITH state AS (
++ SELECT organization_id,storage_key,payload FROM public.erp_ui_state
++ WHERE storage_key IN ('dfab-erp-vendors-v2','dfab-erp-products-v3','dfab-erp-products-details-v1','dfab-erp-route-card-v2','dfab-erp-route-details-v1','dfab-erp-hsn-master')
++), vendors AS (
++ SELECT s.organization_id,r.value AS vendor FROM state s
++ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload)='array' THEN s.payload ELSE '[]'::jsonb END) r
++ WHERE s.storage_key='dfab-erp-vendors-v2' AND jsonb_typeof(r.value)='array'
++), product_rows AS (
++ SELECT s.organization_id,r.value AS product,coalesce(d.payload->(r.value->>0),'{}'::jsonb) AS detail
++ FROM state s
++ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload)='array' THEN s.payload ELSE '[]'::jsonb END) r
++ LEFT JOIN state d ON d.organization_id=s.organization_id AND d.storage_key='dfab-erp-products-details-v1'
++ WHERE s.storage_key='dfab-erp-products-v3' AND jsonb_typeof(r.value)='array'
++), products AS (
++ SELECT *,coalesce(nullif(nullif(btrim(detail->'form'->>'hsn'),''),'-'),nullif(nullif(btrim(detail->>'hsn'),''),'-'),nullif(nullif(btrim(detail->'form'->>'hsnCode'),''),'-'),nullif(nullif(btrim(detail->>'hsnCode'),''),'-'),nullif(nullif(btrim(detail->'form'->>'HSN Code'),''),'-'),nullif(nullif(btrim(detail->>'HSN Code'),''),'-')) AS hsn
++ FROM product_rows
++), routes AS (
++ SELECT s.organization_id,r.value AS route,coalesce(d.payload->(r.value->>0),'{}'::jsonb) AS detail
++ FROM state s
++ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload)='array' THEN s.payload ELSE '[]'::jsonb END) r
++ LEFT JOIN state d ON d.organization_id=s.organization_id AND d.storage_key='dfab-erp-route-details-v1'
++ WHERE s.storage_key='dfab-erp-route-card-v2' AND r.value->>0='RC/26/0413'
++)
++SELECT 'Active vendor (review before PO)' AS category,organization_id,vendor->>0 AS reference,vendor->>1 AS description,jsonb_build_object('city',vendor->>2,'state',vendor->>3,'status',vendor->>8) AS details
++FROM vendors WHERE upper(btrim(vendor->>8))='ACTIVE'
++UNION ALL
++SELECT CASE WHEN hsn IS NULL THEN 'Missing HSN' ELSE 'Saved HSN (review before PO)' END,organization_id,product->>0,product->>1,jsonb_build_object('hsn',hsn,'type',product->>2,'group',product->>3,'uom',product->>4,'status',product->>6)
++FROM products
++UNION ALL
++SELECT 'Route RC/26/0413 (actual times require engineering confirmation)',organization_id,route->>0,route->>1,jsonb_build_object('revision',route->>3,'status',route->>5,'form',detail->'form','lines',detail->'lines')
++FROM routes
++ORDER BY category,organization_id,reference;
+diff --git a/FR26-READABILITY-BRANCH-REPORT.md b/FR26-READABILITY-BRANCH-REPORT.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..99d73f2fe2fac759a173c5a8c47d732ed5125854
+--- /dev/null
++++ b/FR26-READABILITY-BRANCH-REPORT.md
+@@ -0,0 +1,27 @@
++# FR26 — required-field visibility, screen readability and transaction feedback
++
++Baseline: `DFAB-OneERP-FR25-Print-Performance-Fixes-2026-12-10.zip`.
++
++## Scope and limits
++- The remote `fix/five-blockers` branch could not be reached (`Could not resolve host: github.com`). No push or merge was performed. FR25 includes the earlier persistent QC link and receipt-based dispatch/invoice recovery paths; their existing tests are retained. This is NOT an independently verified copy of the user's separate branch.
++- Real, live Vendor master additions, HSN updates, RC/26/0413 process/time changes, and a live purchase order were not performed. The supplied snapshot has 422 vendor register rows, not evidence that every vendor is currently active/real in the live system. RC/26/0413 is a summary (R03, DWG-081); no approved operation details are included. Product detail tax mappings are absent from the seed. PRD-00081's HSN is user-reported, not an independent live verification. No fake vendor identities, HSN classifications, operation timings or live financial documents were inserted.
++
++## Changes
++- Explicit visible red required stars on process and legacy reference forms, including Task target date, Invoice Due Date, C Number, A Number, Work Order No on GRN, and Next responsible user. Legacy label aliases are resolved correctly. Actual mandatory rules and draft workflow are preserved.
++- Screen-only style layer: form and table typography, wrapping labels, mobile form columns, visible keyboard focus, and horizontal table scrolling. Prior print CSS and document flows are untouched.
++- Unconfirmed writes now have a separate persistent "Confirmation pending" notification; a definite failure remains a failure. The write safety lock and receipt-based reconciliation remain intact. Optional test-record flag failure is described as a secondary issue after a confirmed save, rather than a misleading connection error. No claim that live Supabase latency is fixed.
++- `FR26-MASTER-TEST-READINESS.sql` is an optional **read-only** audit of the current active vendors, saved/missing product HSN, and the saved target route card details. It never writes data. Confirm tax/engineering details against actual source records before filling them. Do not automatically reset the restore marker or reinsert previously deleted vendors.
++- Offline numbered PO test: uses a vendor row from the bundled snapshot and two explicitly synthetic QA lines with test-only tax fields, capturing the real save payload in a mock numbered commit. No live PO or external vendor communication.
++
++## Verification
++- Full Node test suite: 383 passed, 0 failed (377 previous checks and six added checks; one prior CSS-marker assertion updated to match actual rendered star).
++- Configured TypeScript command: passed using globally available compiler and a temporary `vite/client` declaration. No shim is included in the package.
++- Chromium fixture checks: 1280x800 and 390x844, six visible red stars, 13px table text, horizontal scroll containers, positive-width form columns; one mobile column. These are representative static markup/CSS fixtures, not deployed React route tests.
++- Full lint and Vite build could not run because ESLint and Vite dependencies are unavailable locally. Node runtime here is 22; project requires Node 24. Full local build and browser acceptance tests are required before deployment.
++- No new database migration, no live DB mutation, no removal of existing source files.
++
++## Merge-safe deployment
++1. In your existing local repository, check `git status` and save any existing work. Push the actual `fix/five-blockers` branch from your authenticated machine, and merge it into your deployment branch. Resolve any conflicts manually; do not choose wholesale replacement of the blocker branch's code.
++2. FR26 is based on FR25, so apply the supplied standalone Git patch only after confirming the combined branch contains FR25. Run `git apply --check` then `git apply` if it matches. If not, use `git apply --3way` and review every conflict; don't force an overwrite. The full source ZIP is for reference/backup only when reconciling a diverged branch.
++3. Run `npm ci`, `npm run verify`, and relevant browser tests on Node 24. Review the diff, stage only intended changed files, and push the reconciled deployment branch. Do not commit untracked credentials.
++4. Use staging or existing admin test isolation to create a real two-line PO only after confirming the actual Vendor, products, HSN, quantities, rates, and assignee. Do not post fake times, stock movements or payments to production.
+diff --git a/src/backend/cloud-store.js b/src/backend/cloud-store.js
+index 79a91af9cdfc8bc30d258432e09b69ea6430b59c..4c04820ee3c96fa306f733f7a762f4315ab6b1f6 100644
+--- a/src/backend/cloud-store.js
++++ b/src/backend/cloud-store.js
+@@ -113,7 +113,10 @@ function reportWriteFailure(key, error, confirmed=false) {
+   cache.clear();
+   for (const [savedKey, value] of committed.entries()) cache.set(savedKey, value);
+   emit('erp-cloud-change', { type: 'rollback-unconfirmed' });
+-  emit('erp-storage-error', error.confirmationPending?error.message:`Database save failed for ${key}: ${error.message}`);
++  // An uncertain commit is not a confirmed failure. Keep the existing write lock
++  // and ask for reconciliation, without issuing a false failure toast.
++  if(error.confirmationPending)emit('erp-storage-pending',error.message);
++  else emit('erp-storage-error',`Database save failed for ${key}: ${error.message}`);
+ }
+ 
+ function scheduleWrite(key, action) {
+diff --git a/src/main.jsx b/src/main.jsx
+index c24b819b44cbe9d6758852e07dff7ea0559b77e4..4ea316be7884841fe65dd95af76652f1d7d23215 100644
+--- a/src/main.jsx
++++ b/src/main.jsx
+@@ -63,6 +63,7 @@ import { extensionPages } from './erp-extensions.js';
+ import { ErpExtensions } from './erp-extensions.jsx';
+ import { ReferenceField, ReferenceAttachments, ReferenceFetch, TransactionEditor, TransactionValues } from './reference-form-controls.jsx';
+ import './print-layout.css';
++import './screen-readability.css';
+ 
+ const groups = [];
+ 
+@@ -1323,7 +1324,7 @@ function SalesInvoicePage({access,navigationReference=''}){
+           <div className="reference-panel" hidden={section!=='Details'&&section!=='Additional details'}>
+     <h2 className="transaction-section-heading">{section==='Details'?'Invoice details':'Additional details'}</h2>
+     <div className="invoice-form-grid">{(section==='Details'?invoiceFields.slice(0,12):invoiceFields.slice(12)).map(field=>
+-      <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput} onChange={(key,value)=>setForm(current=>({...current,[key]:value}))}/>
++      <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput} module="Sales Invoice" onChange={(key,value)=>setForm(current=>({...current,[key]:value}))}/>
+     )}</div>
+   </div>
+   {section==='Attachments'&&<ReferenceAttachments labels={invoiceReference.files} files={attachments} disabled={reading||savingInvoice}
+@@ -2206,7 +2207,7 @@ function WorkflowPage({title,goToPage,workflowOverride,access,navigationReferenc
+         <div className="modal-grid erp-field-grid">
+           {name==='Details'&&documentId&&recordField(documentId)}
+           {header.slice(index*12,index===0?12:undefined).map(field=>
+-            <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput}
++            <ReferenceField key={field.label} field={field} value={form[field.key]} Suggest={DatabaseSuggestInput} module={title}
+               onChange={field.inSummary?updateFormField:(key,value)=>setForm(current=>({...current,[key]:value}))}/>
+           )}
+           {name==='Details'&&remainingFields.filter(field=>field!==documentId).map(recordField)}
+diff --git a/src/operation-feedback.css b/src/operation-feedback.css
+index ece1edf92a585c082ae665ea1a764ec698412977..2d077756f9b5480c6904f63a91ad29b617ee98b6 100644
+--- a/src/operation-feedback.css
++++ b/src/operation-feedback.css
+@@ -1 +1,3 @@
+ .operation-feedback{pointer-events:none;position:fixed;z-index:12000;top:78px;right:24px;width:min(350px,calc(100vw - 28px));display:flex;gap:12px;align-items:center;padding:17px 18px;background:#fff;border:1px solid #b9dfcf;border-radius:12px;box-shadow:0 12px 38px #0a28312b;color:#165e46;overflow:hidden;animation:feedback-enter .25s ease-out}.operation-feedback>svg{flex:none;width:30px;height:30px;animation:feedback-check .4s ease-out}.operation-feedback strong{display:block;font-size:15px}.operation-feedback small{display:block;font-size:11px;color:#586f7f;line-height:1.5;margin-top:3px}.operation-feedback button{pointer-events:auto;border:0;background:none;color:#5b7080;padding:4px;margin-left:auto;align-self:flex-start;cursor:pointer}.operation-feedback.is-error{color:#a83730;border-color:#efc5c2}.operation-feedback-timer{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#20986c;transform-origin:left;animation:feedback-timer 2.8s linear forwards}.operation-feedback.is-error .operation-feedback-timer{background:#b84b45;animation-duration:6s}@keyframes feedback-enter{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:translateY(0)}}@keyframes feedback-check{0%{transform:scale(.55)}70%{transform:scale(1.12)}100%{transform:scale(1)}}@keyframes feedback-timer{to{transform:scaleX(0)}}@media(prefers-reduced-motion:reduce){.operation-feedback,.operation-feedback>svg,.operation-feedback-timer{animation:none}}@media(max-width:600px){.operation-feedback{top:70px;right:14px}}@media print{.operation-feedback{display:none}}
++
++.operation-feedback.is-pending{border-color:#d5b15c;color:#7c4a03;background:#fffbeb}.operation-feedback.is-pending .operation-feedback-timer{display:none}.operation-feedback.is-pending small{color:#70450b}
+diff --git a/src/operation-feedback.jsx b/src/operation-feedback.jsx
+index d6894e64bb19ab67aa1a6da72cf66e80fa7671bf..a3b035cef71769d8df576026e3b23867c29d5d58 100644
+--- a/src/operation-feedback.jsx
++++ b/src/operation-feedback.jsx
+@@ -1,10 +1,10 @@
+ import React,{useEffect,useState} from 'react';
+-import {CheckCircle2,AlertCircle,X} from 'lucide-react';
++import {CheckCircle2,AlertCircle,Clock3,X} from 'lucide-react';
+ import './operation-feedback.css';
+ export function OperationFeedback(){
+  const [notice,setNotice]=useState(null);
+- useEffect(()=>{const success=e=>setNotice({id:crypto.randomUUID(),title:e.detail.title,error:false});const error=e=>setNotice({id:crypto.randomUUID(),title:'Could not save',message:String(e.detail||'Review the error on the page.'),error:true});window.addEventListener('erp-operation-feedback',success);window.addEventListener('erp-storage-error',error);return()=>{window.removeEventListener('erp-operation-feedback',success);window.removeEventListener('erp-storage-error',error);};},[]);
+- useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(null),notice.error?6000:2800);return()=>clearTimeout(timer);},[notice]);
+- if(!notice)return null;const Icon=notice.error?AlertCircle:CheckCircle2;
+- return <div key={notice.id} className={`operation-feedback ${notice.error?'is-error':''}`} role="status" aria-live={notice.error?'assertive':'polite'}><Icon aria-hidden="true"/><div><strong>{notice.title}</strong><small>{notice.error?notice.message:'Confirmed by the ERP database'}</small></div><button type="button" aria-label="Dismiss action feedback" onClick={()=>setNotice(null)}><X size={16}/></button><span className="operation-feedback-timer"/></div>;
++ useEffect(()=>{const success=e=>setNotice({id:crypto.randomUUID(),title:e.detail.title,error:false});const error=e=>setNotice({id:crypto.randomUUID(),title:'Could not save',message:String(e.detail||'Review the error on the page.'),error:true});const pending=e=>setNotice({id:crypto.randomUUID(),title:'Confirmation pending',message:String(e.detail||'Reopen the document to confirm its saved status before retrying.'),pending:true,error:false});window.addEventListener('erp-operation-feedback',success);window.addEventListener('erp-storage-error',error);window.addEventListener('erp-storage-pending',pending);return()=>{window.removeEventListener('erp-operation-feedback',success);window.removeEventListener('erp-storage-error',error);window.removeEventListener('erp-storage-pending',pending);};},[]);
++ useEffect(()=>{if(!notice||notice.pending)return;const timer=setTimeout(()=>setNotice(null),notice.error?6000:2800);return()=>clearTimeout(timer);},[notice]);
++ if(!notice)return null;const Icon=notice.pending?Clock3:notice.error?AlertCircle:CheckCircle2;
++ return <div key={notice.id} className={`operation-feedback ${notice.pending?'is-pending':notice.error?'is-error':''}`} role="status" aria-live={notice.error?'assertive':'polite'}><Icon aria-hidden="true"/><div><strong>{notice.title}</strong><small>{notice.error||notice.pending?notice.message:'Confirmed by the ERP database'}</small></div><button type="button" aria-label="Dismiss action feedback" onClick={()=>setNotice(null)}><X size={16}/></button><span className="operation-feedback-timer"/></div>;
+ }
+diff --git a/src/process-fetch-ui.jsx b/src/process-fetch-ui.jsx
+index 08894efa433060874ee90c002b8c35db75f16d11..ccc503222478bdaa504b52b13d030e0a7054f6ec 100644
+--- a/src/process-fetch-ui.jsx
++++ b/src/process-fetch-ui.jsx
+@@ -6,7 +6,7 @@ import {fetchSourceTypes,fetchSourceIssue,fetchAvailability,applyFetch,challanSa
+ 
+ export function HeaderFields({children,focusLabel}){
+  const fields=Children.toArray(children).filter(React.isValidElement),[page,setPage]=useState(0),count=Math.ceil(fields.length/12);
+- useEffect(()=>{const index=fields.findIndex(field=>field.props.label&&focusLabel?.startsWith(field.props.label));if(index>=0)setPage(Math.floor(index/12));},[focusLabel]);
++ useEffect(()=>{const index=fields.findIndex(field=>[field.props.displayLabel,field.props.label].some(label=>label&&focusLabel?.toLowerCase().startsWith(label.toLowerCase())));if(index>=0)setPage(Math.floor(index/12));},[focusLabel]);
+  return <><nav className="process-field-pages" aria-label="Header field pages"><span>{fields.length} fields</span>{Array.from({length:count},(_,i)=><button type="button" key={i} aria-label={`Header page ${i+1}`} aria-current={page===i?'page':undefined} onClick={()=>setPage(i)}>{i===0?'Basics':`Details ${i+1}`} <small>{i*12+1}–{Math.min((i+1)*12,fields.length)}</small></button>)}</nav>{Array.from({length:count},(_,i)=><div key={i} className="process-form-grid" data-field-page={i+1} hidden={page!==i}>{fields.slice(i*12,(i+1)*12)}</div>)}</>;
+ }
+ export function FetchDialog({doc,documents,reservationDocuments=documents,onClose,onFetch,onSave}){
+diff --git a/src/process-workspace.jsx b/src/process-workspace.jsx
+index fb84c55044efa3d09c13e2a0fa4a29a1827867c1..c6e8991352e45aefd073caecc535c0599a5b8c3e 100644
+--- a/src/process-workspace.jsx
++++ b/src/process-workspace.jsx
+@@ -38,7 +38,7 @@ async function readProcessAttachment(file){
+ }
+ const EditableContext=createContext(true);
+ function Download({name,data,columns,disabled=false,onComplete}){const run=()=>{try{const csv=[columns,...data].map(r=>r.map(csvCell).join(',')).join('\r\n'),url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=name;a.style.display='none';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);onComplete?.(`Exported ${data.length} row(s) to ${name}.`);}catch(error){onComplete?.(`CSV export failed: ${error.message}`);}};return <button className="action-pill green" disabled={disabled} onClick={run}><FileSpreadsheet size={15}/> Export CSV</button>;}
+-function Field({label,displayLabel=label,value,onChange,type='text',options,Suggest,readOnly=false,required=false}){const editable=useContext(EditableContext);readOnly=readOnly||!editable;return <label className={type==='textarea'?'process-wide':''}><span>{displayLabel}{required?' *':''}</span>{options?<select aria-label={label} aria-required={required||undefined} required={required} value={value||''} onChange={e=>onChange(e.target.value)} disabled={readOnly}><option value="">Select {label}</option>{options.map(o=><option key={o}>{o}</option>)}</select>:type==='textarea'?<textarea aria-label={label} value={value||''} onChange={e=>onChange(e.target.value)} readOnly={readOnly}/>:Suggest&&type==='text'&&!readOnly?<Suggest label={label} required={required} value={value||''} onChange={e=>onChange(e.target.value)}/>:<input aria-label={label} aria-required={required||undefined} required={required} type={type} onInput={type==='date'?e=>onChange(e.currentTarget.value):undefined} step={type==='number'?'any':undefined} value={value??''} min={type==='number'?0:undefined} onChange={e=>onChange(e.target.value)} readOnly={readOnly}/>}</label>;}
++function Field({label,displayLabel=label,value,onChange,type='text',options,Suggest,readOnly=false,required=false}){const editable=useContext(EditableContext);readOnly=readOnly||!editable;return <label className={type==='textarea'?'process-wide':''}><span className="erp-field-label">{displayLabel}{required&&<span className="erp-required-star" aria-hidden="true"> *</span>}</span>{options?<select aria-label={label} aria-required={required||undefined} required={required} value={value||''} onChange={e=>onChange(e.target.value)} disabled={readOnly}><option value="">Select {label}</option>{options.map(o=><option key={o}>{o}</option>)}</select>:type==='textarea'?<textarea aria-label={label} value={value||''} onChange={e=>onChange(e.target.value)} readOnly={readOnly}/>:Suggest&&type==='text'&&!readOnly?<Suggest label={label} required={required} value={value||''} onChange={e=>onChange(e.target.value)}/>:<input aria-label={label} aria-required={required||undefined} required={required} type={type} onInput={type==='date'?e=>onChange(e.currentTarget.value):undefined} step={type==='number'?'any':undefined} value={value??''} min={type==='number'?0:undefined} onChange={e=>onChange(e.target.value)} readOnly={readOnly}/>}</label>;}
+ export function ProcessWorkspace({title,configs,goToPage,Suggest,access,navigationReference=''}){
+  const cloudRevision=useRevision();const schema=schemas[title];
+  const[pending]=useState(()=>takePendingOpen(title)||(navigationReference?{number:navigationReference}:null));
+@@ -97,7 +97,7 @@ export function ProcessWorkspace({title,configs,goToPage,Suggest,access,navigati
+   let markFailure='';
+   if(saved.is_test&&access?.is_admin){
+     try{await updateTestRecord(`dfab-process-${saved.module}::${saved.number}`,{is_test:true});}
+-    catch(markError){markFailure=` Test flag sync failed: ${markError.message}. Check Admin → Oversight.`;}
++    catch{markFailure=' The document is saved; test-record flag synchronization could not be confirmed. Check Admin → Oversight before using this test document.';}
+   }
+   setDoc(saved);setBaseline(snapshotForEdit());setEditing(false);setSection('Workflow');setNotice(`${saved.number} saved${saved.is_test?' as a QA/test document':''}.${markFailure}`);
+  });
+diff --git a/src/reference-form-controls.jsx b/src/reference-form-controls.jsx
+index 26e435d8a7c14f9f973c6e76b9433979c6b0d382..cf6d3e9860e1fbac35caca1ebc4ddfae799a28bd 100644
+--- a/src/reference-form-controls.jsx
++++ b/src/reference-form-controls.jsx
+@@ -24,12 +24,13 @@ function readReferenceAttachment(file) {
+   });
+ }
+ 
+-export function ReferenceField({field,value,onChange,Suggest}) {
++export function ReferenceField({field,value,onChange,Suggest,module}) {
+   const {label,key,type,options}=field;
+-  const required=field.required||label==='Target Date'||label==='Task target date'||label==='Next Task Assigned to'||label==='Next responsible user';
++  const required=Boolean(field.required||label==='Target Date'||label==='Task target date'||label==='Next Task Assigned to'||label==='Next responsible user'||label==='Invoice Due Date'||(['Sales Invoice','Delivery Challan'].includes(module)&&label==='Due Date')||(module==='Sales Orders'&&['C Number','A Number'].includes(label))||(module==='GRN'&&['Work Order No','Work Order No.','WO No'].includes(label)));
++  const displayLabel=module==='Sales Invoice'&&label==='Due Date'?'Invoice Due Date':label==='Target Date'?'Task target date':label;
+   if(label==='Next Task Assigned to'||label==='Next responsible user')return <ResponsibleUserSelect label={label} value={value||''} required={required!==false} onChange={selected=>onChange(key,selected)}/>;
+   return <label>
+-    <span className={required?'transaction-required':undefined}>{label}</span>
++    <span className="erp-field-label">{displayLabel}{required&&<span className="erp-required-star" aria-hidden="true"> *</span>}</span>
+     {options ? <select value={value || ''} onChange={event=>onChange(key,event.target.value)} required={required}>
+       <option value="">Select {label}</option>
+       {value && !options.includes(value) && <option>{value}</option>}
+diff --git a/src/responsible-user-select.jsx b/src/responsible-user-select.jsx
+index e5ef65ad50afdf61d071be6c8ae6315835af77b2..b48e0e4ff7bc5d5d335e29ee6f961f4add3a3d16 100644
+--- a/src/responsible-user-select.jsx
++++ b/src/responsible-user-select.jsx
+@@ -9,7 +9,7 @@ export function ResponsibleUserSelect({label='Next responsible user',value='',on
+   // Keep old values visible on historical documents, but do not treat them
+   // as a selectable active employee for a new or revised assignment.
+   const isKnown=users.some(user=>user.id===value);
+-  return <label><span className={required?'transaction-required':undefined}>{label}</span>
++  return <label><span className="erp-field-label">{label}{required&&<span className="erp-required-star" aria-hidden="true"> *</span>}</span>
+     <select aria-label={label} value={value||''} onChange={event=>onChange(event.target.value)}
+       disabled={disabled||missing} required={required} aria-required={required||undefined} aria-invalid={missing||Boolean(value&&!isKnown)}
+       aria-describedby={missing?errorId:undefined}>
+diff --git a/src/screen-readability.css b/src/screen-readability.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..626bcd1621cbaf41017861f4a6845c69dd95f076
+--- /dev/null
++++ b/src/screen-readability.css
+@@ -0,0 +1,27 @@
++/* FR26: explicit labels and readable screen typography; no print or workflow changes. */
++.erp-required-star { color: #b42318; font-weight: 800; white-space: nowrap; }
++@media screen {
++  .page-transition-shell, .page-transition-shell > .content { min-width: 0; min-height: 0; }
++  .page-transition-shell > .content :is(.table-wrap,.admin-table-wrap) { min-width: 0; max-width: 100%; overflow-x: auto; }
++  .page-transition-shell > .content :is(.table-wrap,.admin-table-wrap) :is(th,td) { font-size: 13px !important; line-height: 1.45; }
++  .page-transition-shell > .content :is(.table-wrap,.admin-table-wrap) th { font-weight: 650; }
++  .page-transition-shell > .content :is(.process-form-grid,.erp-form-grid,.invoice-form-grid,.modal-grid,.admin-form-grid,.settings-form) label,
++  .process-fetch-dialog label { min-width: 0; font-size: 13px !important; line-height: 1.4; }
++  .page-transition-shell > .content :is(.process-form-grid,.erp-form-grid,.invoice-form-grid,.modal-grid,.admin-form-grid,.settings-form) :is(input,select,textarea),
++  .process-fetch-dialog :is(input,select,textarea) { font-size: 13px !important; line-height: 1.4; max-width: 100%; }
++  .erp-field-label { display: block; overflow-wrap: anywhere; line-height: 1.45; font-weight: 600; }
++  .erp-required-star { display: inline !important; font-size: 15px !important; color: #b42318 !important; }
++  .page-transition-shell > .content :is(.page-subtitle,.data-notice,.process-fetch-help,.process-callout,.transaction-required,.process-source-badge) { font-size: 12px !important; line-height: 1.5; overflow-wrap: anywhere; }
++  .page-transition-shell > .content :is(.page-title-row,.toolbar-row,.process-pagination,.process-document-footer) { min-width: 0; flex-wrap: wrap; }
++  .page-transition-shell > .content :is(.page-title-row,.toolbar-row) > * { min-width: 0; }
++  .page-transition-shell > .content :is(.action-pill,.link-button,.transaction-section-tab,.process-section-nav button) { font-size: 12px !important; line-height: 1.45; }
++  .page-transition-shell > .content :is(.process-document-panel,.transaction-editor-body) { min-height: 0; }
++  .page-transition-shell > .content :is(.profile-detail-grid,.customer-profile-facts) :is(b,span) { overflow-wrap: anywhere; }
++  .page-transition-shell > .content :is(button,input,select,textarea,a):focus-visible,
++  .process-fetch-dialog :is(button,input,select,textarea):focus-visible { outline: 2px solid #1769c2; outline-offset: 2px; }
++  .process-fetch-dialog .process-fetch-help,.process-fetch-dialog .process-fetch-footer>span { font-size: 12px !important; line-height: 1.5; }
++  @media (max-width: 700px) {
++    .page-transition-shell > .content :is(.page-title-row,.toolbar-row,.process-document-footer) > .action-pills { flex-wrap: wrap; max-width: 100%; }
++    .page-transition-shell > .content :is(.process-form-grid,.erp-form-grid,.invoice-form-grid,.modal-grid,.admin-form-grid) { grid-template-columns: minmax(0,1fr) !important; }
++  }
++}
+diff --git a/tests/fr26-readability-data.test.js b/tests/fr26-readability-data.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..2eb17c6e3669e06642afb90d39045983365025fc
+--- /dev/null
++++ b/tests/fr26-readability-data.test.js
+@@ -0,0 +1,44 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFileSync} from 'node:fs';
++import ts from 'typescript';
++import {restoredSeedData} from '../src/restored-seed-data.js';
++import {purchaseOrderLineIssue,purchaseOrderVendorIssue} from '../src/procurement-readiness.js';
++import {validateDocument} from '../src/process-rules.js';
++import {freshDocument,snapshotForEdit} from '../src/process-store.js';
++import {setCloudAccessToken,writeCloudValue} from '../src/backend/cloud-store.js';
++const read=f=>readFileSync(new URL(`../${f}`,import.meta.url),'utf8');
++const jsx=(type,props,...children)=>({type,props:props||{},children:children.flat(Infinity).filter(x=>x!==null&&x!==false&&x!==undefined)});
++const walk=x=>x&&typeof x==='object'?[x,...(x.children||[]).flatMap(walk)]:[];
++const text=x=>typeof x==='object'?x.children.map(text).join(''):String(x);
++function compile(source,filename){const result=ts.transpileModule(source,{fileName:filename,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React},reportDiagnostics:true});assert.deepEqual(result.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error),[]);return result.outputText;}
++const moduleFrom=source=>import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
++test('legacy reference controls render explicit required stars on the five field variants, not unrelated fields',async()=>{
++ const code=read('src/reference-form-controls.jsx');const start=code.indexOf('const suggestionLabel=');const end=code.indexOf('export function ReferenceAttachments');
++ const source='const React=globalThis.__fr26React;const isoDate=v=>v;const ResponsibleUserSelect=()=>null;\n'+code.slice(start,end);
++ globalThis.__fr26React={createElement:jsx};try{
++  const {ReferenceField}=await moduleFrom(compile(source,'ReferenceField.jsx'));
++  for(const [module,label,expected] of [['Sales Invoice','Due Date','Invoice Due Date'],['Delivery Challan','Invoice Due Date','Invoice Due Date'],['Sales Orders','C Number','C Number'],['Sales Orders','A Number','A Number'],['GRN','Work Order No','Work Order No'],['Purchase Orders','Target Date','Task target date']]){
++   const tree=ReferenceField({field:{label,key:label,type:'text'},value:'',onChange(){},Suggest:'input',module});const star=walk(tree).find(n=>n.props.className==='erp-required-star');assert.ok(star,`${module}: ${label}`);assert.equal(text(star),' *');assert.match(text(tree),new RegExp(expected));assert.ok(walk(tree).some(n=>n.type==='input'&&n.props.required===true));
++  }
++  const optional=ReferenceField({field:{label:'Remarks',key:'Remarks',type:'text'},value:'',onChange(){},Suggest:'input',module:'GRN'});assert.ok(!walk(optional).some(n=>n.props.className==='erp-required-star'));
++ }finally{delete globalThis.__fr26React;}
++});
++test('process header focus resolves display labels and the real invoice and GRN required labels',()=>{
++ const ui=read('src/process-workspace.jsx');assert.match(ui,/className="erp-required-star"/);assert.match(ui,/label="Task target date" required/);assert.match(ui,/Invoice Due Date.*required type="date"/);assert.match(ui,/\['C Number','A Number'\].includes\(label\)/);assert.match(ui,/\['Supplier Invoice No.','Supplier Invoice Dt.','PO Ref. Dt.','Work Order No'\].includes\(label\)/);assert.match(read('src/process-fetch-ui.jsx'),/field.props.displayLabel,field.props.label/);
++});
++test('uncertain transaction feedback is distinct from a confirmed failure, and does not remove the write lock',()=>{
++ const store=read('src/backend/cloud-store.js'),feedback=read('src/operation-feedback.jsx');assert.match(store,/writeErrors.push\(\{ key, error \}\)/);assert.match(store,/if\(error.confirmationPending\)emit\('erp-storage-pending',error.message\)/);assert.match(store,/else emit\('erp-storage-error'/);assert.match(feedback,/title:'Confirmation pending'/);assert.match(feedback,/notice.error\|\|notice.pending\?notice.message/);assert.match(feedback,/if\(!notice\|\|notice.pending\)return/);
++});
++test('readability overrides apply to screens only, retaining existing print and layout structure',()=>{const css=read('src/screen-readability.css');assert.match(css,/@media screen/);assert.match(css,/overflow-x: auto/);assert.match(css,/focus-visible/);assert.match(css,/max-width: 700px/);assert.doesNotMatch(css,/@media print|@page/);assert.match(read('src/main.jsx'),/import '\.\/screen-readability.css'/);});
++test('offline two-line PO fixture uses an existing bundled master vendor, with explicitly synthetic test items, not live tax or manufacturing data',async()=>{
++ const vendor=restoredSeedData['dfab-erp-vendors-v2'].find(r=>r[8]==='ACTIVE'&&r[1]);assert.ok(vendor);const doc={...freshDocument('Purchase Orders'),party:vendor[1],date:'2026-12-10',assignment:{user:'QA-FIXTURE',department:'Stores',due:'2026-12-11'},lines:[{id:'qa1',code:'QA-ITEM-1',description:'Synthetic test steel item A',uom:'NOS',quantity:'2',rate:'100',hsn:'73089090',discount:'0',cgst:'9',sgst:'9',igst:'0'},{id:'qa2',code:'QA-ITEM-2',description:'Synthetic test steel item B',uom:'NOS',quantity:'3',rate:'50',hsn:'73269099',discount:'0',cgst:'9',sgst:'9',igst:'0'}]};assert.equal(purchaseOrderVendorIssue(doc,[vendor[1]]),'');assert.equal(purchaseOrderLineIssue(doc),'');setCloudAccessToken('');setCloudAccessToken('fr26-offline-fixture');try{
++  writeCloudValue('dfab-erp-vendors-v2',[vendor]);assert.equal(validateDocument(doc,{draft:true}),'');
++  let commit;globalThis.__fr26PoCommit=async(changes,expected,module,prefix,year,action)=>{commit={changes,expected,module,prefix,year,action};return `${prefix}/${year}/00001`;};
++  const backendUrl=new URL('../src/backend/cloud-store.js',import.meta.url).href;
++  const source=read('src/process-store.js').replace("import {exportCloudSnapshot,commitProcessChanges,commitNumberedProcess,nextProcessNumber} from './backend/cloud-store.js';",`import {exportCloudSnapshot,commitProcessChanges,nextProcessNumber} from '${backendUrl}'; const commitNumberedProcess=(...args)=>globalThis.__fr26PoCommit(...args);`).replace(/from ['"](\.\/[^'"]+)['"]/g,(_,relative)=>`from '${new URL(`../src/${relative}`,import.meta.url).href}'`);
++  const store=await moduleFrom(source);const saved=await store.saveProcessDocument({...doc,is_test:true},{'Purchase Orders':{columns:['PO No','Vendor','PO Date','Amount','Delivery Date','Status']}},snapshotForEdit());
++  assert.equal(saved.number,'PO/26-27/00001');assert.equal(commit.module,'Purchase Orders');assert.equal(saved.party,vendor[1]);assert.equal(saved.lines.length,2);assert.equal(saved.is_test,true);assert.equal(commit.changes['dfab-process-Purchase Orders'].__ERP_PENDING_NUMBER__.lines.length,2);
++ }finally{delete globalThis.__fr26PoCommit;setCloudAccessToken('');}assert.match(purchaseOrderLineIssue({...doc,lines:[doc.lines[0],{...doc.lines[1],hsn:''}]}),/Line 2: HSN/);
++});
++test('updated JSX and JavaScript transpile successfully',()=>{for(const file of ['src/main.jsx','src/process-workspace.jsx','src/process-fetch-ui.jsx','src/reference-form-controls.jsx','src/responsible-user-select.jsx','src/operation-feedback.jsx','src/backend/cloud-store.js'])compile(read(file),file);});
+diff --git a/tests/master-readiness-followup.test.js b/tests/master-readiness-followup.test.js
+index 2a0e3051e0ac0421dd087ed7ff71cfc15459a6a7..c630628583b58284089445a4005380f9b4f2c79c 100644
+--- a/tests/master-readiness-followup.test.js
++++ b/tests/master-readiness-followup.test.js
+@@ -34,10 +34,10 @@ test('Challan asks for a customer, never a vendor; purchasing requirements remai
+  assert.match(read('src/reference-forms.js'),/'Delivery Challan':\['Customer'/);
+ });
+ test('responsible user and target date have visible required markers in shared and reference forms',()=>{
+- assert.match(read('src/responsible-user-select.jsx'),/className=\{required\?'transaction-required':undefined\}/);
++ assert.match(read('src/responsible-user-select.jsx'),/className="erp-required-star"/);
+  assert.match(read('src/reference-form-controls.jsx'),/field.required\|\|label==='Target Date'\|\|label==='Task target date'/);
+  assert.match(read('src/process-workspace.jsx'),/<Field label="Task target date" required/);
+- assert.match(read('src/premium-forms.css'),/\.transaction-required::after/);
++ assert.match(read('src/screen-readability.css'),/\.erp-required-star/);
+ });
+ test('unselected party price browsers skip expensive price record computation, with existing paging preserved',()=>{
+  const p=main.slice(main.indexOf('function PriceListPage('),main.indexOf('\nfunction ',main.indexOf('function PriceListPage(')+10));
