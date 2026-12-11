@@ -1,3 +1,4 @@
+import {existingMailEnquiry,validMailKey} from './enquiry-mail-model.js';
 import {purchaseOrderVendorIssue,purchaseOrderLineIssue,matchingGrnQc,legacyGrnGuidance} from './procurement-readiness.js';
 import {documentInvoiceDueDate,canonicalInvoiceTerms} from './invoice-due-date.js';
 import {visibleDocuments} from './test-record-isolation.js';
@@ -67,6 +68,13 @@ function addDocument(changes,expected,snapshot,doc,configs){
  }
 }
 export async function saveProcessDocument(input,configs,snapshot,action='save',extraDocs=[]){
+ // The email import shares the ordinary atomic save path. The expected collection
+ // revision prevents concurrent users from importing the same source twice.
+ if(input.module==='Sales Enquiries'&&input.mailImport){
+  if(!validMailKey(input.mailImport.key))throw new Error('Invalid enquiry email source. Reopen the mail review.');
+  const duplicate=existingMailEnquiry(input.mailImport.key,snapshot[sideKey('Sales Enquiries')]);
+  if(duplicate&&duplicate.number!==input.number)throw new Error(`This email is already linked to ${duplicate.number}. Open the existing enquiry.`);
+ }
  const challanDocuments=input.module==='Delivery Challan'?allTransactionDocuments(configs):null;
  const doc=withChallanCustomer(canonicalInvoiceTerms(structuredClone(input)),challanDocuments||[]);
  if((!doc.number||doc.module==='Delivery Challan')&&schemas[doc.module]?.party&& !partyMasterOptions(schemas[doc.module].party).includes(String(doc.party||'').trim()))throw new Error(`Select an existing ${schemas[doc.module].party.toLowerCase()} from Masters. Free-text parties are not accepted.`);
@@ -219,6 +227,10 @@ export function paymentsFor(invoice,module){
 }
 export function outstanding(doc){return paymentBalance(doc.total??documentAmounts(doc).gross,paymentsFor(doc.number,doc.module));}
 export function requestProcessOpen(module,number){pendingOpen={module,number};}
+export function requestEnquiryMailDraft(document,owner){
+ if(document?.module!=='Sales Enquiries'||document.number||document.status!=='DRAFT'||!validMailKey(document.mailImport?.key)||!owner)throw new Error('A verified unsaved Sales Enquiry is required.');
+ pendingOpen={module:'Sales Enquiries',document:structuredClone(document),edit:true,mailImport:true,owner:String(owner)};
+}
 
 export async function deleteProcessDocument(doc){
  const snapshot=snapshotForEdit(),links=snapshot['dfab-workflow-links-v1']||[];

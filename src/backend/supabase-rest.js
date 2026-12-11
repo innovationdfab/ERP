@@ -268,12 +268,12 @@ export async function rpc(functionName, args = {}, options = {}) {
 }
 
 /** Supabase Edge Functions run with a server-side service key; never expose it in Vite. */
-/** @param {{accessToken?: string}} [options] */
+/** @param {{accessToken?: string, timeoutMs?: number}} [options] */
 export async function invokeFunction(name, payload, options = {}) {
-  const {accessToken} = options;
+  const {accessToken,timeoutMs} = options;
   if (!/^[a-z0-9-]+$/i.test(name)) throw new Error('Invalid function name.');
   if (!accessToken) throw new Error('Sign in before inviting a user.');
   return request(`/functions/v1/${name}`, {
-    method:'POST', headers:headers(accessToken), body:JSON.stringify(payload),
+    method:'POST', headers:headers(accessToken), body:JSON.stringify(payload),...(timeoutMs?{timeoutMs}:{}),
   });
 }

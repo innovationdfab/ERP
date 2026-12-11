@@ -64,6 +64,14 @@ import { ErpExtensions } from './erp-extensions.jsx';
 import { ReferenceField, ReferenceAttachments, ReferenceFetch, TransactionEditor, TransactionValues } from './reference-form-controls.jsx';
 import './print-layout.css';
 import './screen-readability.css';
+import {usePendingInbox,PendingTaskButton,PendingTaskDrawer} from './pending-task-inbox.jsx';
+import {pendingTaskKey} from './pending-task-model.js';
+import {NotificationCentre} from './notification-centre.jsx';
+import {EnquiryMailPage} from './enquiry-mail.jsx';
+import {VendorFollowupPage} from './vendor-followup.jsx';
+import {FOLLOWUP_PAGE,canFollowup} from './vendor-followup-model.js';
+import {canReviewEnquiryMail,ENQUIRY_MAIL_PAGE} from './enquiry-mail-model.js';
+import {refreshCloudStoreForTask} from './backend/cloud-store.js';
 
 const groups = [];
 
@@ -251,6 +259,7 @@ const menuTree = [
     { label:'Quality Reports', icon:FileText, children:[['Pending Jobwork Inward for Quality',FileText]] },
     { label:'i-MANTRA Control Reports', icon:BarChart3, children:Object.keys(imantraReportDefinitions).map(name=>[name,FileText]) }
   ]},
+  { label:'Features', icon:Zap, children:[['Enquiry Mail',Mail],['Follow-up',Mail]] },
   { label:'ERP Extensions', icon:Sparkles, children:Object.keys(extensionPages).map(name=>[name,BarChart3]) },
   { label:'System', icon:Settings, children:[
     ['User Roles',CreditCard],
@@ -455,7 +464,14 @@ function App(){
   const [serverSearchRecords,setServerSearchRecords]=useState([]);
   useEffect(()=>{let disposed=false;const q=commandQuery.trim();if(!commandOpen||q.length<2){setServerSearchRecords([]);return;}const timer=setTimeout(async()=>{try{const auth=JSON.parse(localStorage.getItem('dfab-erp-supabase-session')||'{}');if(!auth.access_token)return;const rows=await rpc('erp_search_records',{p_query:q,p_limit:60},{accessToken:auth.access_token});if(!disposed)setServerSearchRecords((rows||[]).map(r=>({type:r.record_type,page:r.page,reference:r.reference,title:r.title})));}catch{if(!disposed)setServerSearchRecords([]);}},220);return()=>{disposed=true;clearTimeout(timer)};},[commandOpen,commandQuery,cloudRevision]);
   const [notifyOpen,setNotifyOpen]=useState(false);
+  const [pendingTaskOpen,setPendingTaskOpen]=useState(false);
+  const [pendingTaskOpening,setPendingTaskOpening]=useState('');
+  const [pendingTaskError,setPendingTaskError]=useState('');
+  const [taskNavigationKey,setTaskNavigationKey]=useState(0);
+  const taskOpeningRef=useRef(false);
   const [toast,setToast]=useState('');
+  const pendingInbox=usePendingInbox(authenticated,adminAccess,workflowOverrides,setToast);
+  useEffect(()=>{if(!authenticated){setPendingTaskOpen(false);setPendingTaskError('');setPendingTaskOpening('');}},[authenticated]);
   useEffect(()=>{const handler=event=>setToast(event.detail?.message||'');window.addEventListener('erp-csv-feedback',handler);return()=>window.removeEventListener('erp-csv-feedback',handler);},[]);
   const [booting,setBooting]=useState(true);
 
@@ -576,16 +592,16 @@ function App(){
   useEffect(()=>{const navigate=()=>{const path=decodeURIComponent(window.location.pathname);const admin={'/admin':'Admin Control','/admin/logins':'Admin Control','/admin/departments':'Admin Control','/admin/roles':'Admin Control','/admin/document-flows':'Admin Control','/admin/oversight':'Admin Control'};setActivePage(resolvePage(admin[path]||(path.startsWith('/module/')?path.slice(8):'Home')));};window.addEventListener('popstate',navigate);return()=>window.removeEventListener('popstate',navigate);},[]);
   useEffect(()=>{const h=e=>{if(profileRef.current&&!profileRef.current.contains(e.target))setProfileOpen(false)};document.addEventListener('mousedown',h);return()=>document.removeEventListener('mousedown',h)},[]);
   useEffect(()=>{const t=setTimeout(()=>setBooting(false),520);return()=>clearTimeout(t)},[]);
-  useEffect(()=>{const k=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setCommandOpen(v=>!v)}if(e.key==='Escape'){setCommandOpen(false);setNotifyOpen(false);setProfileOpen(false)}};window.addEventListener('keydown',k);return()=>window.removeEventListener('keydown',k)},[]);
+  useEffect(()=>{const k=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setCommandOpen(v=>!v)}if(e.key==='Escape'){setCommandOpen(false);setNotifyOpen(false);setPendingTaskOpen(false);setProfileOpen(false)}};window.addEventListener('keydown',k);return()=>window.removeEventListener('keydown',k)},[]);
   useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(''),6500);return()=>clearTimeout(t)},[toast]);
   const filteredGroups=useMemo(()=>groups.filter(g=>matchesSearch(g,filter)),[filter]);
   const toggleMenu=key=>setOpenMenus(prev=>{
     if(prev[key]){const parts=key.split('/');parts.pop();return menuStateForPath(parts.join('/'));}
     return menuStateForPath(key);
   });
-  const canVisitPage=page=>resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
+  const canVisitPage=page=>resolvePage(page)===FOLLOWUP_PAGE?canFollowup(adminAccess):resolvePage(page)===ENQUIRY_MAIL_PAGE?canReviewEnquiryMail(adminAccess):resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
   const canShowNode=raw=>{const n=normalizeNode(raw);return Array.isArray(n.children)?n.children.some(canShowNode):canVisitPage(n.page||n.label);};
-  const goToPage=(page,menuPath=null,reference='')=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setActivePage(p);if(!window.location.pathname.startsWith('/print/'))window.history.pushState({page:p},'',p==='Admin Control'?'/admin':`/module/${encodeURIComponent(p)}`);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setToast(`${p} opened`)}};
+  const goToPage=(page,menuPath=null,reference='')=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setActivePage(p);if(!window.location.pathname.startsWith('/print/'))window.history.pushState({page:p},'',p==='Admin Control'?'/admin':`/module/${encodeURIComponent(p)}`);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setPendingTaskOpen(false);setToast(`${p} opened`)}};
   const login=async e=>{
     e.preventDefault();
     if(!loginValues.userId.trim()||!loginValues.password){setLoginError('Enter your employee email and password to continue.');return;}
@@ -670,7 +686,34 @@ function App(){
   const visibleCommands=commands.filter((c,i,all)=>all.findIndex(x=>x[0]===c[0])===i).filter(c=>canVisitPage(c[0])&&(c[0]+' '+c[1]).toLowerCase().includes(commandQuery.toLowerCase()));
   const foundRecords=useMemo(()=>{const key=r=>`${r.type}|${r.page}|${r.reference}`,hits=[...searchCloudRecords(commandQuery),...serverSearchRecords].map(record=>({...record,page:resolvePage(record.page)})),seen=new Set();return hits.filter(r=>{if(!canVisitPage(r.page)||!isVisibleSearchHit(r)||seen.has(key(r)))return false;seen.add(key(r));return true;}).slice(0,45)},[commandQuery,cloudRevision,adminAccess,serverSearchRecords]);
   const openFoundRecord=record=>{if(record.type==='Documents')requestProcessOpen(resolvePage(record.page),record.reference);goToPage(resolvePage(record.page),null,record.reference);};
-  const notifications=useMemo(()=>pendingDocuments(adminAccess).filter(item=>!item.unresolved).map(item=>({module:item.page,reference:item.reference,status:item.status,page:item.page})),[cloudRevision,activePage,notifyOpen,adminAccess]);
+  const notifications=useMemo(()=>notifyOpen?pendingDocuments(adminAccess).filter(item=>!item.unresolved&&canAdminAccess(adminAccess,item.page,'approve')).map(item=>({module:item.page,reference:item.reference,status:item.status,page:item.page})):[],[cloudRevision,activePage,notifyOpen,adminAccess]);
+  // Only the personal task panel can trigger this explicit document refresh.
+  // Reopening the same module must also select the requested document.
+  const openPendingTask=async task=>{
+    if(taskOpeningRef.current)return;
+    if(!canVisitPage(task.module)){setPendingTaskError('Your role cannot open this document. Ask your administrator for module access.');return;}
+    taskOpeningRef.current=true;setPendingTaskOpening(pendingTaskKey(task));setPendingTaskError('');
+    try{
+      await refreshCloudStoreForTask();
+      const saved=processDocuments(task.module,coreConfigs).find(d=>d.number===task.number);
+      if(!saved||readStored('dfab-erp-archive-markers-v1',[]).some(m=>m.module===task.module&&m.number===task.number))throw new Error('This document is no longer available to your account. Refresh the pending list.');
+      if(String(saved.assignment?.user||'').trim().toLowerCase()!==String(task.assignment.user||'').trim().toLowerCase()){pendingInbox.refresh();throw new Error('This task was reassigned. Refresh your pending list.');}
+      requestProcessOpen(task.module,task.number);setTaskNavigationKey(n=>n+1);goToPage(task.module,null,task.number);
+    }catch(error){setPendingTaskError(error?.message||'Could not open the saved document. Try again.');}
+    finally{taskOpeningRef.current=false;setPendingTaskOpening('');}
+  };
+  const unreadNotificationCount=pendingInbox.unreadCount;
+  const openNoticeDocument=async notice=>{
+    if(!canVisitPage(notice.module))throw new Error('Your role cannot open this document.');
+    if(processSchemas[notice.module]){
+      let record=processDocuments(notice.module,coreConfigs).find(d=>d.number===notice.document_no);
+      if(!record){await refreshCloudStoreForTask();record=processDocuments(notice.module,coreConfigs).find(d=>d.number===notice.document_no);}
+      if(!record||readStored('dfab-erp-archive-markers-v1',[]).some(m=>m.module===notice.module&&m.number===notice.document_no))throw new Error('This document is no longer available. You can still mark the alert as read.');
+      requestProcessOpen(notice.module,notice.document_no);setTaskNavigationKey(n=>n+1);
+    }
+    goToPage(notice.module,null,notice.document_no);
+  };
+
 
   if(sessionChecking)return <div className="erp-boot"><div className="boot-orb"><img src={logo} alt="DFAB"/></div><div className="boot-copy"><b>DFAB OneERP</b><span>{restoreDelayed?'Supabase is responding slowly. Your saved session is retained.':'Restoring secure session'}</span>{restoreDelayed&&<><button type="button" className="action-pill gray" onClick={()=>{setRestoreDelayed(false);setSessionRestoreAttempt(n=>n+1);}}>Retry connection</button><button type="button" className="action-pill gray" onClick={()=>{setLoginValues({userId:'',password:''});setSessionChecking(false);setLampOn(true);}}>Use sign-in screen</button></>}</div><div className="boot-bar"><i/></div></div>;
   if(!authenticated && passwordSetup)return <main className="erp-first-login-shell"><section className="erp-first-login-card" aria-labelledby="erp-first-login-title"><div className="erp-first-login-logo"><img src={logo} alt="DFAB"/></div><span className="erp-first-login-kicker">DFAB OneERP · Employee account setup</span><h1 id="erp-first-login-title">Create your personal password</h1><p>{passwordSetup.invitation?'Your administrator invited you to DFAB OneERP. Choose a personal password to activate your login.':'Your account was provisioned by your ERP administrator. Replace the temporary password before accessing company information.'}</p><p className="erp-first-login-email">{passwordSetup.email}</p><form onSubmit={finishInitialPasswordSetup}><label>New password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.password} onChange={e=>setPasswordDraft(v=>({...v,password:e.target.value}))} placeholder="At least 12 characters"/></label><label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={passwordDraft.confirm} onChange={e=>setPasswordDraft(v=>({...v,confirm:e.target.value}))} placeholder="Repeat your new password"/></label><small>Use 12 or more characters with letters and numbers. Use a unique password you have not used elsewhere.</small>{passwordSetupError&&<p className="erp-first-login-error" role="alert">{passwordSetupError}</p>}<button type="submit" disabled={passwordSetupLoading}>{passwordSetupLoading?'Saving securely…':'Save password'}</button><button type="button" className="erp-first-login-secondary" disabled={passwordSetupLoading} onClick={cancelInitialPasswordSetup}>Return to login</button></form></section></main>;
@@ -689,15 +732,17 @@ function App(){
         <button type="button" className={`erp-top-admin-btn ${activePage==='Admin Control'?'is-active':''}`} aria-label="Open Admin Control section" aria-current={activePage==='Admin Control'?'page':undefined} title="Admin Control · employees, permissions and document connections" onClick={()=>goToPage('Admin Control')}><ShieldCheck size={17}/><span>Admin</span></button>
         <button className="global-search premium-search command-launcher" onClick={()=>setCommandOpen(true)}><Search size={17}/><span>Search customers, SO, PO, WO, invoice...</span><kbd>⌘ K</kbd></button>
         <button className="top-icon-btn" title="Help" onClick={()=>goToPage('Workflow Guide')}><HelpCircle size={19}/></button>
-        <button aria-label={`Open notifications${notifications.length?` (${notifications.length} pending)`:``}`} className="mail-wrap premium-notify" onClick={()=>setNotifyOpen(v=>!v)}><Bell size={19}/>{notifications.length>0&&<span className="badge">{notifications.length>99?'99+':notifications.length}</span>}</button>
-        <div className="profile-box" ref={profileRef}><button aria-label="Open user menu" className="profile-trigger premium-profile" onClick={()=>setProfileOpen(v=>!v)}><span className="avatar">KG</span><span className="profile-meta"><b>{loginValues.userId.toUpperCase() || 'KABILG'}</b><small>{adminAccess?.roles?.map(role=>role.name).join(', ')||'ERP Employee'}</small></span><ChevronDown size={15}/></button>{profileOpen&&<div className="profile-dropdown premium-profile-dropdown"><div className="profile-drop-head"><b>{loginValues.userId.toUpperCase() || 'KABILG'}</b><span>DFAB Stainless Systems</span></div><button onClick={()=>goToPage('Settings')}>Settings</button><button onClick={()=>goToPage('Change Password')}>Change Password</button><button onClick={()=>goToPage('Activity Log')}>Activity Log</button><div className="profile-divider"/><button onClick={logout}>Logout</button></div>}</div>
+        <PendingTaskButton inbox={pendingInbox} open={pendingTaskOpen} onClick={()=>{setPendingTaskError('');setNotifyOpen(false);setProfileOpen(false);setPendingTaskOpen(v=>!v);}}/>
+        <button type="button" aria-label={`Open notifications (${pendingInbox.ready?unreadNotificationCount+' unread':'not yet loaded'})`} title="Notifications" aria-expanded={notifyOpen} className="mail-wrap premium-notify fr28-header-icon" onClick={()=>{setPendingTaskOpen(false);setProfileOpen(false);setNotifyOpen(v=>!v);}}><Bell size={19}/>{unreadNotificationCount>0&&<span className="badge">{unreadNotificationCount>99?'99+':unreadNotificationCount}</span>}</button>
+        <div className="profile-box" ref={profileRef}><button type="button" aria-label="Open user menu" aria-expanded={profileOpen} title="Profile" className="profile-trigger premium-profile fr28-header-icon" onClick={()=>{setPendingTaskOpen(false);setNotifyOpen(false);setProfileOpen(v=>!v);}}><UserCircle2 size={19}/></button>{profileOpen&&<div className="profile-dropdown premium-profile-dropdown"><div className="profile-drop-head"><b>{loginValues.userId.toUpperCase() || 'KABILG'}</b><span>DFAB Stainless Systems</span></div><button onClick={()=>goToPage('Settings')}>Settings</button><button onClick={()=>goToPage('Change Password')}>Change Password</button><button onClick={()=>goToPage('Activity Log')}>Activity Log</button><div className="profile-divider"/><button onClick={logout}>Logout</button></div>}</div>
       </div>
     </header>
     <div className="workspace">
       <aside className={`sidebar premium-sidebar ${sidebarOpen?'':'collapsed'}`}><div className="side-scroll"><div className="side-content"><div className="side-title">WORKSPACE</div><label className="sidebar-filter-label">Find module<input aria-label="Filter sidebar modules" type="search" value={sidebarQuery} onChange={event=>setSidebarQuery(event.target.value)} placeholder="Search modules and reports"/></label>{menuTree.filter(canShowNode).filter(n=>!sidebarQuery.trim()||matchesSearch(n,sidebarQuery)).map(n=><NavNode key={n.label} node={n} path="" depth={0} openMenus={openMenus} toggleMenu={toggleMenu} activePage={activePage} goToPage={goToPage} canShowNode={canShowNode} searchQuery={sidebarQuery}/>)}</div></div><div className="sidebar-status-panel"><span className="sidebar-status-dot"/><div><b>Cloud workspace</b><small>Supabase connected</small></div></div><div className="company-card premium-company-card"><div><span>Company : <b>DFAB</b></span><span>Fin Year : <b>2026-2027</b></span><span>User : <b>{loginValues.userId.toUpperCase()||'KABILG'}</b></span></div><button className="sidebar-logout-btn" type="button" onClick={logout} title="Logout"><LogOut size={14}/></button></div></aside>
-      <div className="page-transition-shell" key={activePage}>{canVisitPage(activePage)?renderPage(activePage,{goToPage,filter,setFilter,filteredGroups,selected,setSelected,adminAccess,workflowOverrides,refreshActiveWorkflow,navigationReference}):<main className="content page-shell"><h1>Access restricted</h1><p>Your assigned ERP role cannot open this module. Contact an administrator to request access.</p><button className="action-pill blue" onClick={()=>goToPage('Home')}>Go to Home</button></main>}</div>
+      <div className="page-transition-shell" key={`${activePage}:${taskNavigationKey}`}>{canVisitPage(activePage)?renderPage(activePage,{goToPage,filter,setFilter,filteredGroups,selected,setSelected,adminAccess,workflowOverrides,refreshActiveWorkflow,navigationReference}):<main className="content page-shell"><h1>Access restricted</h1><p>Your assigned ERP role cannot open this module. Contact an administrator to request access.</p><button className="action-pill blue" onClick={()=>goToPage('Home')}>Go to Home</button></main>}</div>
     </div>
-    {notifyOpen&&<aside className="notification-drawer"><div className="drawer-head"><div><span>CONTROL CENTER</span><h3>Notifications</h3></div><button onClick={()=>setNotifyOpen(false)}><X size={18}/></button></div><div className="notify-list">{notifications.length?notifications.map((notice,index)=><button className="notify-item" key={`${notice.module}-${notice.reference}-${index}`} onClick={()=>goToPage(resolvePage(notice.page))}><span className="notify-dot"/><span><b>{notice.module}</b><small>{notice.reference}</small></span><em>{notice.status}</em></button>):<p className="empty-cell">No pending notifications</p>}</div><button className="drawer-footer" onClick={()=>goToPage('Pending Approvals')}>Open control tower <ArrowUpRight size={15}/></button></aside>}
+    {pendingTaskOpen&&<PendingTaskDrawer inbox={pendingInbox} onClose={()=>setPendingTaskOpen(false)} onOpen={openPendingTask} opening={pendingTaskOpening} openError={pendingTaskError}/>}
+    {notifyOpen&&<NotificationCentre inbox={pendingInbox} approvals={notifications} onClose={()=>setNotifyOpen(false)} onOpen={openNoticeDocument} onOpenApproval={notice=>openFoundRecord({type:'Documents',page:notice.page,reference:notice.reference})} onControlTower={()=>goToPage('Pending Approvals')}/>}
     {commandOpen&&<div className="command-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setCommandOpen(false)}}><section className="command-palette"><div className="command-input-row"><Search size={19}/><input autoFocus value={commandQuery} onChange={e=>setCommandQuery(e.target.value)} placeholder="Search pages, transactions and masters..."/><kbd>ESC</kbd></div><div className="command-meta"><span><Sparkles size={13}/> Quick navigation</span><span>{visibleCommands.length+foundRecords.length} results</span></div><div className="command-results">{!visibleCommands.length&&!foundRecords.length&&<p className="empty-cell">No matching documents, parties, products or modules.</p>}{foundRecords.length>0&&<div className="command-meta">DOCUMENTS · PARTIES · PRODUCTS</div>}{foundRecords.map(record=><button key={`${record.type}-${record.page}-${record.reference}`} onClick={()=>openFoundRecord(record)}><span className="command-icon"><Search size={17}/></span><span className="command-text"><b>{record.title}</b><small>{record.type} · {record.page}</small></span><ArrowUpRight size={15}/></button>)}{visibleCommands.map(([name,desc,Icon])=><button key={name} onClick={()=>goToPage(name)}><span className="command-icon"><Icon size={17}/></span><span className="command-text"><b>{name}</b><small>{desc}</small></span><ArrowUpRight size={15}/></button>)}</div><div className="command-help"><span><Keyboard size={14}/> Ctrl/⌘ + K to open</span><span>Enterprise command palette</span></div></section></div>}
     <OperationFeedback/>{toast&&<div className="erp-toast" role="status"><Check size={15}/>{toast}</div>}
     <InAppDialogHost/>
@@ -718,6 +763,8 @@ function renderPage(activePage,ctx){
   if(activePage==='Workflow Guide') return <ProcessHub configs={transactionConfigs} goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
   if(activePage==='Settings') return <WorkspaceSettings access={ctx.adminAccess}/>;
   if(activePage==='Change Password') return <LocalSecurityPage/>;
+  if(activePage===FOLLOWUP_PAGE) return <VendorFollowupPage access={ctx.adminAccess} configs={transactionConfigs}/>;
+  if(activePage===ENQUIRY_MAIL_PAGE) return <EnquiryMailPage access={ctx.adminAccess} goToPage={ctx.goToPage}/>;
   if(activePage==='Home') return <HomePage goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
   if(activePage==='Groups') return <GroupsPage {...ctx}/>;
   if(activePage==='HSN Master') return <HsnMasterPage/>;

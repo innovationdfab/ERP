@@ -91,6 +91,13 @@ export async function initializeCloudStore(token) {
   try{return await promise;}finally{if(pendingHydration===entry)pendingHydration=null;}
 }
 
+/** User-requested task navigation only: refresh the authoritative snapshot
+ * before opening a record created by another employee. Never poll full state. */
+export async function refreshCloudStoreForTask(){
+ if(!initialized||!accessToken)throw new Error('ERP session is not ready. Sign in again.');
+ return initializeCloudStore(accessToken);
+}
+
 export function readCloudValue(key, fallback) {
   return cache.has(key) ? cache.get(key) : fallback;
 }

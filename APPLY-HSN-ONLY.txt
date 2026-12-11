@@ -1,0 +1,10 @@
+FR29 HSN-only update
+Extract this ZIP into the existing ERP-main project root (where package.json lives).
+The ZIP deliberately does not replace main.jsx. From that root, run:
+  git apply --check HSN-main.patch
+  git apply HSN-main.patch
+  powershell -ExecutionPolicy Bypass -File .\Download-HSN-Directory.ps1
+  npm run verify
+  npm run dev
+If git apply --check fails, STOP; do not force or overwrite main.jsx.
+See HSN-FR30-SETUP.md for import steps and limitations.

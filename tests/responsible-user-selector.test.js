@@ -15,7 +15,7 @@ test('both process assignment controls use the same controlled employee selector
  assert.match(code,/label==='Next Task Assigned to'\?<ResponsibleUserSelect/);
  assert.match(code,/<ResponsibleUserSelect value=\{doc\.assignment\.user\}/);
  assert.match(code,/patchHeader\('Next Task Assigned to',v\)/);
- assert.match(code,/isResponsibleUser\(doc\.assignment\?\.user,activeResponsibleUsers\(\)\)/);
+ assert.match(code,/isAssignmentResponsibleUser\(doc\.assignment\?\.user\)/);
 });
 test('legacy record forms use same selector and cannot silently accept text',()=>{
  const code=source('reference-form-controls.jsx');

@@ -5,6 +5,14 @@ import {readStored} from './erp-utils.js';
 const active = value => value !== false && !['inactive', 'disabled', 'locked', 'suspended', 'deleted', 'false', '0'].includes(String(value ?? '').trim().toLowerCase());
 const string = value => String(value ?? '').trim();
 
+let verifiedDirectory=null;
+let verifiedRequired=false;
+export function requireVerifiedResponsibleDirectory(required){verifiedRequired=Boolean(required);}
+export function responsibleDirectoryReady(){return verifiedDirectory!==null;}
+// Supabase-authenticated employee profiles are used only for task assignments;
+// legacy master choices remain unchanged for inspectors and historical forms.
+export function setResponsibleDirectory(rows){verifiedDirectory=Array.isArray(rows)?rows:null;}
+
 export function activeResponsibleUsers() {
   const users = readStored('dfab-erp-Users', []);
   const departmentUsers = readStored('dfab-live-department-users', []);
@@ -24,4 +32,24 @@ export function activeResponsibleUsers() {
   return [...unique.values()].sort((a,b)=>a.label.localeCompare(b.label));
 }
 
-export const isResponsibleUser = (value, users) => users.some(user => user.id === value);
+const directoryIdentifier=employee=>{
+ const email=string(employee.email);
+ return email&&employee.aliases?.includes(email.toLowerCase())?email:string(employee.id);
+};
+// New assignments use real active login accounts. Keep an existing matched
+// legacy alias selectable without introducing duplicate choices for everyone.
+export function assignmentResponsibleUsers(value=''){
+ if(verifiedDirectory===null)return verifiedRequired?[]:activeResponsibleUsers();
+ const options=new Map();
+ for(const employee of verifiedDirectory){
+  const identifier=directoryIdentifier(employee);
+  if(!identifier)continue;
+  const label=string(employee.label||employee.email||employee.id);
+  options.set(identifier,{id:identifier,label,email:employee.email});
+  if(value&&employee.aliases?.includes(string(value).toLowerCase())&&!options.has(value))options.set(value,{id:value,label,email:employee.email});
+ }
+ return [...options.values()].sort((a,b)=>a.label.localeCompare(b.label));
+}
+export const isResponsibleUser = (value, users) => users.some(user => user.id === value)||Boolean(value&&(verifiedDirectory||[]).some(employee=>employee.aliases?.includes(string(value).toLowerCase())));
+
+export const isAssignmentResponsibleUser=value=>Boolean(value&&assignmentResponsibleUsers(value).some(user=>user.id===value));

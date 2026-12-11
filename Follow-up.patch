@@ -1,0 +1,232 @@
+diff --git a/src/main.jsx b/src/main.jsx
+index a569c01..5bcf7e6 100644
+--- a/src/main.jsx
++++ b/src/main.jsx
+@@ -68,6 +68,8 @@ import {usePendingInbox,PendingTaskButton,PendingTaskDrawer} from './pending-tas
+ import {pendingTaskKey} from './pending-task-model.js';
+ import {NotificationCentre} from './notification-centre.jsx';
+ import {EnquiryMailPage} from './enquiry-mail.jsx';
++import {VendorFollowupPage} from './vendor-followup.jsx';
++import {FOLLOWUP_PAGE,canFollowup} from './vendor-followup-model.js';
+ import {canReviewEnquiryMail,ENQUIRY_MAIL_PAGE} from './enquiry-mail-model.js';
+ import {refreshCloudStoreForTask} from './backend/cloud-store.js';
+ 
+@@ -257,7 +259,7 @@ const menuTree = [
+     { label:'Quality Reports', icon:FileText, children:[['Pending Jobwork Inward for Quality',FileText]] },
+     { label:'i-MANTRA Control Reports', icon:BarChart3, children:Object.keys(imantraReportDefinitions).map(name=>[name,FileText]) }
+   ]},
+-  { label:'Features', icon:Zap, children:[['Enquiry Mail',Mail]] },
++  { label:'Features', icon:Zap, children:[['Enquiry Mail',Mail],['Follow-up',Mail]] },
+   { label:'ERP Extensions', icon:Sparkles, children:Object.keys(extensionPages).map(name=>[name,BarChart3]) },
+   { label:'System', icon:Settings, children:[
+     ['User Roles',CreditCard],
+@@ -597,7 +599,7 @@ function App(){
+     if(prev[key]){const parts=key.split('/');parts.pop();return menuStateForPath(parts.join('/'));}
+     return menuStateForPath(key);
+   });
+-  const canVisitPage=page=>resolvePage(page)===ENQUIRY_MAIL_PAGE?canReviewEnquiryMail(adminAccess):resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
++  const canVisitPage=page=>resolvePage(page)===FOLLOWUP_PAGE?canFollowup(adminAccess):resolvePage(page)===ENQUIRY_MAIL_PAGE?canReviewEnquiryMail(adminAccess):resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
+   const canShowNode=raw=>{const n=normalizeNode(raw);return Array.isArray(n.children)?n.children.some(canShowNode):canVisitPage(n.page||n.label);};
+   const goToPage=(page,menuPath=null,reference='')=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setActivePage(p);if(!window.location.pathname.startsWith('/print/'))window.history.pushState({page:p},'',p==='Admin Control'?'/admin':`/module/${encodeURIComponent(p)}`);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setPendingTaskOpen(false);setToast(`${p} opened`)}};
+   const login=async e=>{
+@@ -761,6 +763,7 @@ function renderPage(activePage,ctx){
+   if(activePage==='Workflow Guide') return <ProcessHub configs={transactionConfigs} goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
+   if(activePage==='Settings') return <WorkspaceSettings access={ctx.adminAccess}/>;
+   if(activePage==='Change Password') return <LocalSecurityPage/>;
++  if(activePage===FOLLOWUP_PAGE) return <VendorFollowupPage access={ctx.adminAccess} configs={transactionConfigs}/>;
+   if(activePage===ENQUIRY_MAIL_PAGE) return <EnquiryMailPage access={ctx.adminAccess} goToPage={ctx.goToPage}/>;
+   if(activePage==='Home') return <HomePage goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
+   if(activePage==='Groups') return <GroupsPage {...ctx}/>;
+diff --git a/src/vendor-followup-model.js b/src/vendor-followup-model.js
+new file mode 100644
+index 0000000..e3116e5
+--- /dev/null
++++ b/src/vendor-followup-model.js
+@@ -0,0 +1,27 @@
++export const FOLLOWUP_PAGE='Follow-up';
++export const templates=['When will the pending material be delivered?','When will the order be completed?','Can you confirm the dispatch date?','What is the reason for the delivery delay?','Can you confirm the remaining quantity and delivery date?','Has the material been dispatched? Please provide tracking details.'];
++export const greeting="Hello, I'm an automated assistant from DFAB Stainless Systems Pvt Ltd.";
++export const canFollowup=access=>Boolean(access?.enabled&&(access.is_admin||(access.rights?.['Purchase Orders']?.view&&access.rights?.['Purchase Orders']?.edit&&access.rights?.Vendors?.view&&access.rights?.GRN?.view)));
++export const activeOrder=d=>!d?.is_test&&!d?.archived&&['APPROVED','SENT','PARTIALLY RECEIVED'].includes(String(d?.status||'').trim().toUpperCase());
++const norm=x=>String(x??'').trim().toLowerCase();
++export function groupVendors(orders,masters){
++ const groups=new Map();
++ for(const order of orders){if(!activeOrder(order)||!order.number||!order.party)continue;
++ const matches=masters.filter(r=>Array.isArray(r)&&[r[0],r[1]].some(x=>norm(x)===norm(order.party)));
++ const master=matches.length===1?matches[0]:null;
++ const key=master?String(master[0]):`unmatched:${norm(order.party)}`;
++ if(!groups.has(key))groups.set(key,{key,name:master?.[1]||order.party,phone:master?.[6]||'',email:master?.[5]||'',verified:Boolean(master),orders:[]});
++ groups.get(key).orders.push(order);
++ }
++ return [...groups.values()].sort((a,b)=>a.name.localeCompare(b.name));
++}
++export function scheduleISO(date,time,now=Date.now()){
++ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^\d{2}:\d{2}$/.test(time))throw Error('Select a valid date and time.');
++ const dt=new Date(`${date}T${time}:00+05:30`);
++ if(!Number.isFinite(+dt)||+dt<=now)throw Error('Choose a future date and time (IST).');
++ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(dt);
++ const val=t=>parts.find(p=>p.type===t)?.value;
++ if(`${val('year')}-${val('month')}-${val('day')}`!==date)throw Error('Invalid calendar date.');
++ return dt.toISOString();
++}
++export const callCounts=jobs=>({attempts:jobs.filter(j=>j.channel==='call'&&j.attempted_at).length,answered:jobs.filter(j=>j.channel==='call'&&j.status==='answered').length,missed:jobs.filter(j=>j.channel==='call'&&j.status==='no_answer').length,messages:jobs.filter(j=>j.channel==='message'&&['sent','answered'].includes(j.status)).length,emails:jobs.filter(j=>j.channel==='email'&&['sent','answered'].includes(j.status)).length});
+diff --git a/src/vendor-followup.css b/src/vendor-followup.css
+new file mode 100644
+index 0000000..5c62810
+--- /dev/null
++++ b/src/vendor-followup.css
+@@ -0,0 +1 @@
++.vf-page{min-width:0}.vf-page .vf-section{padding:16px}.vf-info{padding:10px 14px;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155}.vf-stats{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}.vf-stats>div{flex:1;min-width:100px;border:1px solid #e2e8f0;border-radius:8px;padding:10px;color:#475569;font-size:12px;text-transform:capitalize}.vf-stats strong{display:block;font-size:22px;color:#172b4d}.vf-toolbar,.vf-actions,.vf-dates{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.vf-toolbar{margin-bottom:12px}.vf-toolbar label,.vf-compose label{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:600}.vf-toolbar label:first-child{flex:1}.vf-page input:not([type=checkbox]),.vf-page select,.vf-page textarea{min-width:0;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:white;color:#172b4d;font:inherit}.vf-list{display:grid;gap:8px}.vf-vendor{border:1px solid #dbe3ef;border-radius:8px;overflow:hidden}.vf-row{display:grid;grid-template-columns:minmax(160px,2fr) 1fr minmax(130px,2fr) .6fr .6fr 20px;align-items:center;gap:10px;width:100%;padding:12px 14px;border:0;background:#fff;color:#172b4d;text-align:left;cursor:pointer;font:inherit}.vf-row:hover,.vf-row[aria-expanded=true]{background:#eef4ff}.vf-row span{font-size:12px;overflow-wrap:anywhere}.vf-expanded{padding:16px;display:grid;gap:14px;border-top:1px solid #dbe3ef}.vf-details{font-size:13px;display:grid;gap:5px}.vf-switch{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:13px;font-weight:600}.vf-compose,.vf-latest{border:1px solid #dbe3ef;border-radius:8px;padding:14px;display:grid;gap:10px;background:#f8fafc}.vf-compose h3,.vf-latest p{margin:0}.vf-dates>label{flex:1}.vf-page .table-wrap{overflow-x:auto}.vf-page td{vertical-align:top;min-width:100px;overflow-wrap:anywhere}.vf-page td:nth-child(9){min-width:220px}.vf-page button:focus-visible,.vf-page input:focus-visible,.vf-page select:focus-visible,.vf-page textarea:focus-visible{outline:2px solid #2563eb;outline-offset:2px}@media(max-width:800px){.vf-row{grid-template-columns:1fr 1fr 20px}.vf-row strong{grid-column:1/3}.vf-row svg{grid-row:1;grid-column:3}.vf-switch{margin-left:0}.vf-expanded{padding:10px}}
+diff --git a/src/vendor-followup.jsx b/src/vendor-followup.jsx
+new file mode 100644
+index 0000000..d82a73f
+--- /dev/null
++++ b/src/vendor-followup.jsx
+@@ -0,0 +1,37 @@
++import React,{useEffect,useMemo,useRef,useState} from 'react';
++import {Phone,Mail,MessageCircle,ChevronDown,ChevronUp,RefreshCw,Bot,History} from 'lucide-react';
++import {rpc} from './backend/supabase-rest.js';
++import {readStored} from './erp-utils.js';
++import {testRecordStatus} from './test-record-isolation.js';
++import {processDocuments} from './process-store.js';
++import {canFollowup,groupVendors,templates,greeting,scheduleISO,callCounts} from './vendor-followup-model.js';
++import './vendor-followup.css';
++const fmt=v=>v?new Date(v).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'—';
++const token=()=>JSON.parse(localStorage.getItem('dfab-erp-supabase-session')||'{}').access_token;
++const call=(name,args={})=>rpc(name,args,{accessToken:token()});
++const channels=[['call','Call',Phone],['message','Message',MessageCircle],['email','Email',Mail]];
++export function VendorFollowupPage({access,configs}){
++ const allowed=canFollowup(access);
++ const [snapshot,setSnapshot]=useState({settings:[],jobs:[]}),[expanded,setExpanded]=useState(''),[query,setQuery]=useState(''),[filter,setFilter]=useState('ongoing'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[compose,setCompose]=useState(null),[showHistory,setShowHistory]=useState(false),[rev,setRev]=useState(0);
++ const lock=useRef(false);
++ const vendors=useMemo(()=>groupVendors(processDocuments('Purchase Orders',configs).filter(o=>{const f=testRecordStatus('dfab-process-Purchase Orders',o);return !f.is_test&&!f.archived;}),readStored('dfab-erp-vendors-v2',[]).filter(r=>{const f=testRecordStatus('dfab-erp-vendors-v2',r);return !f.is_test&&!f.archived;})),[configs,rev]);
++ const run=async(fn)=>{if(lock.current||!allowed)return;lock.current=true;setBusy(true);setError('');setNotice('');try{await fn();}catch(e){setError(e.message||'Unable to complete follow-up request.');}finally{lock.current=false;setBusy(false);}};
++ const reload=async()=>{const data=await call('erp_followup_list');if(!Array.isArray(data?.jobs)||!Array.isArray(data?.settings))throw Error('Invalid follow-up response.');setSnapshot(data);};
++ useEffect(()=>{if(allowed)void run(reload);},[allowed,access?.user_id]);
++ useEffect(()=>{const update=()=>setRev(x=>x+1);window.addEventListener('erp-cloud-change',update);return()=>window.removeEventListener('erp-cloud-change',update);},[]);
++ const open=(vendor,channel,scheduled=false)=>{setCompose({id:crypto.randomUUID(),vendor:vendor.key,po:vendor.orders[0]?.number||'',channel,scheduled,question:templates[0],date:'',time:''});setNotice('');};
++ const save=(vendor)=>run(async()=>{if(!compose.question.trim())throw Error('Enter a follow-up question.');if(!vendor.orders.some(o=>o.number===compose.po))throw Error('Select an ongoing purchase order.');const due=compose.scheduled?scheduleISO(compose.date,compose.time):null;await call('erp_followup_enqueue',{p_vendor:vendor.key,p_po:compose.po,p_channel:compose.channel,p_question:compose.question.trim(),p_due:due,p_id:compose.id||crypto.randomUUID()});setCompose(null);await reload();setNotice('Request saved. Agent configuration is required before any communication can be sent.');});
++ const toggle=(vendor,enabled)=>run(async()=>{await call('erp_followup_set_auto',{p_vendor:vendor.key,p_enabled:enabled});await reload();setNotice(enabled?'AI preference saved. Execution is disabled until agent setup.':'Automatic follow-up disabled.');});
++ const shown=(filter==='history'?[...vendors,...[...new Set(snapshot.jobs.map(j=>j.vendor_key))].filter(k=>!vendors.some(v=>v.key===k)).map(k=>({key:k,name:snapshot.jobs.find(j=>j.vendor_key===k)?.vendor_name||k,orders:[],verified:false}))]:vendors).filter(v=>`${v.name} ${v.orders.map(o=>o.number).join(' ')}`.toLowerCase().includes(query.toLowerCase()));
++ if(!allowed)return <main className="content page-shell"><h1>Access restricted</h1><p>Purchase Order view/edit, Vendor and GRN view permissions are required.</p></main>;
++ return <main className="content page-shell vf-page" aria-busy={busy}><header className="page-title-row"><div><p className="eyebrow">FEATURES / FOLLOW-UP</p><h1>Vendor Follow-up</h1><p className="page-subtitle">Pending purchase orders · manual requests · AI preferences · vendor reports</p></div><button className="action-pill gray" disabled={busy} onClick={()=>run(reload)}><RefreshCw size={15}/> Refresh reports</button></header>
++ <p className="vf-info" role="status">Agent not configured. Requests and reminders are stored securely; no calls, messages or emails will be sent until the agent is connected.</p>{error&&<p className="process-error" role="alert">{error}</p>}{notice&&<p className="vf-info" role="status">{notice}</p>}
++ <section className="card vf-section"><div className="vf-stats"><div>Ongoing vendors<strong>{vendors.length}</strong></div><div>Call attempts<strong>{callCounts(snapshot.jobs).attempts}</strong></div><div>Queued requests<strong>{snapshot.jobs.filter(j=>j.status==='awaiting_configuration').length}</strong></div></div><div className="vf-toolbar"><label>Search vendor or PO<input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label><label>Show<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="ongoing">Ongoing vendors</option><option value="history">All vendor history</option></select></label></div>
++ <div className="vf-list">{shown.map(v=>{const jobs=snapshot.jobs.filter(j=>j.vendor_key===v.key),counts=callCounts(jobs),ai=snapshot.settings.find(s=>s.vendor_key===v.key)?.enabled===true;const selected=compose?.vendor===v.key?compose:null;return <article className="vf-vendor" key={v.key}><button className="vf-row" aria-expanded={expanded===v.key} onClick={()=>{setExpanded(expanded===v.key?'':v.key);setCompose(null);setShowHistory(false);}}><strong>{v.name}</strong><span>{v.orders.length} ongoing PO(s)<br/>{v.orders.map(o=>o.header?.['Delivery Need Date']||o.header?.['Delivery Date']).filter(Boolean).join(', ')||'No delivery date'}</span><span>{v.orders.map(o=>o.number).join(', ')||'History only'}</span><span>{counts.attempts} calls</span><span>AI {ai?'ON':'OFF'}</span>{expanded===v.key?<ChevronUp size={16}/>:<ChevronDown size={16}/>}</button>
++ {expanded===v.key&&<div className="vf-expanded"><div className="vf-details">{v.orders.map(o=><div key={o.number}><b>{o.number}</b> · {o.status} · Delivery: {o.header?.['Delivery Need Date']||o.header?.['Delivery Date']||'Not recorded'}{o.lines?.length>0&&<div>Ordered: {o.lines.map(l=>`${l.description||l.code||'Item'} — ${l.quantity||'—'} ${l.uom||''}`).join('; ')}</div>}</div>)}<div>Phone: {v.phone||'Not recorded'} · Email: {v.email||'Not recorded'}</div>{!v.verified&&<p>Vendor master match unavailable. Communication requests are disabled.</p>}</div>
++ <div className="vf-actions">{channels.map(([key,label,Icon])=><button key={key} className="action-pill gray" disabled={busy||!v.verified||!v.orders.length||!(key==='email'?v.email:v.phone)} onClick={()=>open(v,key)}><Icon size={15}/> {label}</button>)}<button className="action-pill gray" disabled={busy||!v.verified||!v.orders.length} onClick={()=>open(v,'call',true)}>Set reminder</button><label className="vf-switch"><Bot size={18}/> AI Auto Follow-up <input type="checkbox" checked={ai} disabled={busy||!v.verified||!v.orders.length} onChange={e=>toggle(v,e.target.checked)}/></label></div>
++ {selected&&<form className="vf-compose" onSubmit={e=>{e.preventDefault();save(v);}}><h3>{selected.scheduled?'Schedule follow-up':'Prepare '+selected.channel}</h3><label>Purchase order<select value={selected.po} onChange={e=>setCompose({...selected,po:e.target.value})}>{v.orders.map(o=><option key={o.number}>{o.number}</option>)}</select></label>{selected.scheduled&&<><label>Action<select value={selected.channel} onChange={e=>setCompose({...selected,channel:e.target.value})}>{channels.map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label><div className="vf-dates"><label>Date (IST)<input type="date" required value={selected.date} onChange={e=>setCompose({...selected,date:e.target.value})}/></label><label>Time (IST)<input type="time" required value={selected.time} onChange={e=>setCompose({...selected,time:e.target.value})}/></label></div></>}
++ <label>Default question<select value={templates.includes(selected.question)?selected.question:'custom'} onChange={e=>setCompose({...selected,question:e.target.value==='custom'?'':e.target.value})}>{templates.map(t=><option key={t}>{t}</option>)}<option value="custom">Custom message</option></select></label><label>Message / AI instructions<textarea required maxLength={2000} rows={3} value={selected.question} onChange={e=>setCompose({...selected,question:e.target.value})}/></label><p>{greeting}</p><div className="vf-actions"><button type="button" className="action-pill gray" onClick={()=>setCompose(null)}>Cancel</button><button className="action-pill blue" disabled={busy||!selected.question.trim()||!(selected.channel==='email'?v.email:v.phone)}>{selected.scheduled?'Save reminder':'Queue '+selected.channel+' request'}</button></div></form>}
++ <div className="vf-latest"><b>Latest report</b><p>{jobs[0]?.summary|| (jobs.length?'Latest request: '+jobs[0].status.replaceAll('_',' '):'No communication recorded.')}</p></div><button className="action-pill gray" onClick={()=>setShowHistory(x=>!x)}><History size={15}/> {showHistory?'Hide':'View'} report & history</button>{showHistory&&<><div className="vf-stats">{Object.entries(counts).map(([k,n])=><div key={k}>{k}<strong>{n}</strong></div>)}</div><div className="table-wrap"><table><thead><tr>{['Requested','PO','Action','Trigger','Status','Scheduled (IST)','Attempted','Duration','Response / report','Next follow-up','Action'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{fmt(j.created_at)}</td><td>{j.po_number}</td><td>{j.channel}</td><td>{j.trigger}</td><td>{j.status.replaceAll('_',' ')}</td><td>{fmt(j.due_at)}</td><td>{fmt(j.attempted_at)}</td><td>{j.duration_seconds==null?'—':j.duration_seconds+' s'}</td><td><b>{j.question}</b><p>{j.summary||'No response recorded'}</p>{j.transcript&&<details><summary>Transcript</summary><p>{j.transcript}</p></details>}{j.promised_at&&<p>Promised: {fmt(j.promised_at)}</p>}</td><td>{fmt(j.next_followup_at)}</td><td>{j.status==='awaiting_configuration'&&<button className="action-pill gray" disabled={busy} onClick={()=>run(async()=>{await call('erp_followup_cancel',{p_id:j.id});await reload();})}>Cancel</button>}</td></tr>)}{!jobs.length&&<tr><td colSpan={11}>No follow-up history yet.</td></tr>}</tbody></table></div></>}
++ </div>}</article>;})}{!shown.length&&<p className="empty-cell">{busy?'Loading…':'No matching ongoing vendors or history.'}</p>}</div></section></main>;
++}
+diff --git a/supabase/ERP_VENDOR_FOLLOWUP_FR31.sql b/supabase/ERP_VENDOR_FOLLOWUP_FR31.sql
+new file mode 100644
+index 0000000..3d2ce54
+--- /dev/null
++++ b/supabase/ERP_VENDOR_FOLLOWUP_FR31.sql
+@@ -0,0 +1,86 @@
++-- Additive FR31. No existing ERP tables or records are modified.
++begin;
++create table if not exists public.erp_vendor_followup_settings (
++ organization_id uuid not null, vendor_key text not null, enabled boolean not null default false,
++ updated_at timestamptz not null default now(), updated_by uuid not null,
++ primary key(organization_id,vendor_key)
++);
++create table if not exists public.erp_vendor_followup_jobs (
++ id uuid primary key, organization_id uuid not null, vendor_key text not null, vendor_name text not null,
++ po_number text not null, channel text not null check(channel in ('call','message','email')),
++ "trigger" text not null check("trigger" in ('manual','scheduled','ai','fallback')),
++ question text not null check(length(trim(question)) between 1 and 2000),
++ due_at timestamptz not null, created_at timestamptz not null default now(), created_by uuid not null,
++ status text not null default 'awaiting_configuration' check(status in ('awaiting_configuration','queued','processing','answered','no_answer','sent','failed','cancelled')),
++ attempted_at timestamptz, duration_seconds integer check(duration_seconds>=0), summary text, transcript text,
++ promised_at timestamptz, next_followup_at timestamptz, provider_reference text,
++ parent_id uuid references public.erp_vendor_followup_jobs(id),
++ unique(organization_id,provider_reference)
++);
++create index if not exists erp_vf_jobs_vendor_idx on public.erp_vendor_followup_jobs(organization_id,vendor_key,created_at desc);
++create index if not exists erp_vf_jobs_due_idx on public.erp_vendor_followup_jobs(status,due_at);
++alter table public.erp_vendor_followup_settings enable row level security;
++alter table public.erp_vendor_followup_jobs enable row level security;
++revoke all on public.erp_vendor_followup_settings,public.erp_vendor_followup_jobs from anon,authenticated;
++-- Access inherits existing Purchase Orders edit/view, Vendor and GRN view.
++create or replace function public.erp_followup_allowed() returns boolean language sql stable security definer set search_path=public,pg_temp as $$
++ select auth.uid() is not null and public.erp_current_org_id() is not null and public.erp_admin_can_page('Purchase Orders','view') and public.erp_admin_can_page('Purchase Orders','edit') and public.erp_admin_can_page('Vendors','view') and public.erp_admin_can_page('GRN','view');
++$$;
++-- Resolve recipient solely against actual master row. Reject duplicate/missing codes.
++create or replace function public.erp_followup_vendor(p_vendor text) returns jsonb language plpgsql stable security definer set search_path=public,pg_temp as $$
++declare v jsonb; n bigint;
++begin
++ if not public.erp_followup_allowed() then raise exception 'Permission denied'; end if;
++ select count(*), (jsonb_agg(r)->0) into n,v from public.erp_ui_state s cross join lateral jsonb_array_elements(case when jsonb_typeof(s.payload)='array' then s.payload else '[]'::jsonb end) r where s.organization_id=public.erp_current_org_id() and s.storage_key='dfab-erp-vendors-v2' and r->>0=p_vendor;
++ if n<>1 then raise exception 'Vendor master match missing or ambiguous'; end if;
++ if exists(select 1 from public.erp_test_record_flags f where f.organization_id=public.erp_current_org_id() and f.storage_key='dfab-erp-vendors-v2' and f.record_ref=p_vendor and (f.is_test or f.archived)) then raise exception 'Test or archived vendor'; end if;
++ if upper(trim(coalesce(v->>8,'')))<>'ACTIVE' then raise exception 'Vendor is not active'; end if;
++ return v;
++end;$$;
++create or replace function public.erp_followup_list() returns jsonb language plpgsql stable security definer set search_path=public,pg_temp as $$
++declare org uuid:=public.erp_current_org_id();
++begin
++ if not public.erp_followup_allowed() then raise exception 'Permission denied'; end if;
++ return jsonb_build_object('settings',coalesce((select jsonb_agg(to_jsonb(s) order by s.vendor_key) from public.erp_vendor_followup_settings s where organization_id=org),'[]'::jsonb),'jobs',coalesce((select jsonb_agg(to_jsonb(j) order by j.created_at desc) from public.erp_vendor_followup_jobs j where organization_id=org),'[]'::jsonb));
++end;$$;
++create or replace function public.erp_followup_enqueue(p_vendor text,p_po text,p_channel text,p_question text,p_due timestamptz,p_id uuid) returns uuid language plpgsql security definer set search_path=public,pg_temp as $$
++declare org uuid:=public.erp_current_org_id(); v jsonb; doc jsonb; legacy jsonb; existing public.erp_vendor_followup_jobs%rowtype; party text; st text;
++begin
++ if not public.erp_followup_allowed() then raise exception 'Permission denied'; end if;
++ v:=public.erp_followup_vendor(p_vendor);
++ if p_id is null or p_channel is null or p_channel not in ('call','message','email') or p_po is null or length(trim(p_po)) not between 1 and 150 or p_question is null or length(trim(p_question)) not between 1 and 2000 then raise exception 'Invalid follow-up request'; end if;
++ if p_channel='email' and coalesce(v->>5,'') !~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$' then raise exception 'Valid vendor email required'; end if;
++ if p_channel in ('call','message') and length(regexp_replace(coalesce(v->>6,''),'[^0-9]','','g')) not between 10 and 15 then raise exception 'Valid vendor phone required'; end if;
++ select * into existing from public.erp_vendor_followup_jobs where id=p_id and organization_id=org;
++ if found then if existing.vendor_key=p_vendor and existing.po_number=p_po and existing.channel=p_channel and existing.question=trim(p_question) then return existing.id; else raise exception 'Request ID already used'; end if; end if;
++ if p_due is not null and p_due<=now() then raise exception 'Scheduled time must be in the future'; end if;
++ select payload->p_po into doc from public.erp_ui_state where organization_id=org and storage_key='dfab-process-Purchase Orders';
++ if doc is null then
++ select r into legacy from public.erp_ui_state s cross join lateral jsonb_array_elements(case when jsonb_typeof(s.payload)='array' then s.payload else '[]'::jsonb end) r where s.organization_id=org and s.storage_key='dfab-erp-Purchase Orders' and r->>0=p_po limit 1;
++ party:=legacy->>1; st:=legacy->>5;
++ else
++ party:=doc->>'party'; st:=doc->>'status';
++ if coalesce(doc->>'is_test','false')='true' then raise exception 'Test purchase orders cannot be contacted'; end if;
++ end if;
++ if exists(select 1 from public.erp_test_record_flags f where f.organization_id=org and f.storage_key in ('dfab-process-Purchase Orders','dfab-erp-Purchase Orders') and f.record_ref=p_po and (f.is_test or f.archived)) then raise exception 'Test or archived purchase order'; end if;
++ if party is null or lower(trim(party)) not in (lower(trim(v->>0)),lower(trim(v->>1))) or upper(trim(coalesce(st,''))) not in ('APPROVED','SENT','PARTIALLY RECEIVED') then raise exception 'Purchase order is not an eligible ongoing order for this vendor'; end if;
++ insert into public.erp_vendor_followup_jobs(id,organization_id,vendor_key,vendor_name,po_number,channel,"trigger",question,due_at,created_by) values(p_id,org,p_vendor,v->>1,p_po,p_channel,case when p_due is null then 'manual' else 'scheduled' end,trim(p_question),coalesce(p_due,now()),auth.uid());
++ return p_id;
++end;$$;
++create or replace function public.erp_followup_set_auto(p_vendor text,p_enabled boolean) returns void language plpgsql security definer set search_path=public,pg_temp as $$
++begin
++ if not public.erp_followup_allowed() then raise exception 'Permission denied'; end if;
++ perform public.erp_followup_vendor(p_vendor);
++ if p_enabled is null then raise exception 'Choose AI mode'; end if;
++ insert into public.erp_vendor_followup_settings(organization_id,vendor_key,enabled,updated_by) values(public.erp_current_org_id(),p_vendor,p_enabled,auth.uid()) on conflict(organization_id,vendor_key) do update set enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=now();
++end;$$;
++create or replace function public.erp_followup_cancel(p_id uuid) returns void language plpgsql security definer set search_path=public,pg_temp as $$
++begin
++ if not public.erp_followup_allowed() then raise exception 'Permission denied'; end if;
++ update public.erp_vendor_followup_jobs set status='cancelled' where organization_id=public.erp_current_org_id() and id=p_id and status='awaiting_configuration';
++ if not found then raise exception 'Request is no longer cancellable'; end if;
++end;$$;
++revoke all on function public.erp_followup_allowed(),public.erp_followup_vendor(text),public.erp_followup_list(),public.erp_followup_enqueue(text,text,text,text,timestamptz,uuid),public.erp_followup_set_auto(text,boolean),public.erp_followup_cancel(uuid) from public,anon,authenticated;
++grant execute on function public.erp_followup_list(),public.erp_followup_enqueue(text,text,text,text,timestamptz,uuid),public.erp_followup_set_auto(text,boolean),public.erp_followup_cancel(uuid) to authenticated;
++notify pgrst,'reload schema';
++commit;
+diff --git a/tests/vendor-followup.test.js b/tests/vendor-followup.test.js
+new file mode 100644
+index 0000000..531ad1b
+--- /dev/null
++++ b/tests/vendor-followup.test.js
+@@ -0,0 +1,12 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {groupVendors,activeOrder,canFollowup,scheduleISO,callCounts,templates,greeting} from '../src/vendor-followup-model.js';
++const masters=[['V1','Steel Co','','','','sales@example.com','9876543210','','Active']];
++const order=(number,status='SENT',party='Steel Co')=>({number,status,party});
++test('only active POs grouped by verified vendor code',()=>{const rows=groupVendors([order('PO1'),order('PO2','PARTIALLY RECEIVED'),order('PO3','RECEIVED'),order('PO4','DRAFT'),{...order('PO5'),is_test:true}],masters);assert.equal(rows.length,1);assert.equal(rows[0].key,'V1');assert.equal(rows[0].orders.length,2);assert.equal(rows[0].phone,'9876543210');});
++test('ambiguous vendors cannot be contacted',()=>{assert.equal(groupVendors([order('PO1')],[...masters,['V2','Steel Co']])[0].verified,false);});
++test('closed and draft orders are excluded',()=>{for(const status of ['CLOSED','DRAFT','APPROVAL PENDING','REJECTED','RECEIVED'])assert.equal(activeOrder(order('PO1',status)),false);});
++test('permissions require enabled purchaser or admin',()=>{assert.equal(canFollowup({is_admin:true}),false);assert.equal(canFollowup({enabled:true,is_admin:true}),true);assert.equal(canFollowup({enabled:true,rights:{'Purchase Orders':{view:true,edit:true},Vendors:{view:true},GRN:{view:true}}}),true);});
++test('IST scheduling converts to UTC and rejects expired or invalid dates',()=>{assert.equal(scheduleISO('2027-01-01','16:30',0),'2027-01-01T11:00:00.000Z');assert.throws(()=>scheduleISO('2027-02-30','16:30',0));assert.throws(()=>scheduleISO('2020-01-01','16:30',Date.now()));});
++test('queued actions never count as real calls or sent communications',()=>{assert.deepEqual(callCounts([{channel:'call',status:'awaiting_configuration'},{channel:'call',status:'answered',attempted_at:'2026-12-11'},{channel:'call',status:'no_answer',attempted_at:'2026-12-11'},{channel:'email',status:'sent'}]),{attempts:2,answered:1,missed:1,messages:0,emails:1});});
++test('editable default questions and transparent greeting',()=>{assert.equal(templates.length,6);assert.match(greeting,/automated assistant.*DFAB Stainless Systems/);});
