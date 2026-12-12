@@ -1,0 +1,85 @@
+--- a/src/erp-assistant.jsx
++++ b/src/erp-assistant.jsx
+@@ -1,7 +1,7 @@
+ import React,{useEffect,useRef,useState} from 'react';
+ import {rpc,invokeFunction} from './backend/supabase-rest.js';
+ import {localPlan,localConversation,validateExtendedPlan,answerRows,packHistory,unpackHistory,selectTasks,validLocale,scriptLocale} from './erp-assistant-model.js';
+-import {openVoiceCapture} from './erp-assistant-voice.js';
++import {openVoiceCapture,openBrowserRecognition} from './erp-assistant-voice.js';
+ import {todayISO} from './erp-utils.js';
+ import './erp-assistant.css';
+ import {parseControl,runWorkspaceCommand,assistantWorkspaceContext,scrollErp} from './erp-assistant-control.js';
+@@ -16,8 +16,9 @@
+  return <main className="content page-shell ai-history"><div className="ai-title"><div><h1>AI Assistant History</h1><p>Your account only · compressed conversations · IST</p></div><div className="ai-history-actions"><button disabled={busy} onClick={()=>load()}>Refresh</button><button className="ai-danger" disabled={busy||!items.length&&!more} onClick={()=>setConfirm('all')}>Delete All</button></div></div>{confirm==='all'&&<div className="ai-history-confirm" role="alert"><strong>Delete all your assistant conversations?</strong><p>This permanently deletes your own history, including entries not loaded on this page. Other logins and ERP records are not affected.</p><button className="ai-danger" disabled={busy} onClick={()=>remove('all')}>Confirm Delete All</button> <button disabled={busy} onClick={()=>setConfirm('')}>Cancel</button></div>}{error&&<p role="alert" className="ai-error">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Loading…</p>}{!busy&&!items.length&&<p>No conversations saved.</p>}{items.map(r=><article key={r.id}><div className="ai-history-meta"><small>{stamp(r.created_at)} IST</small><small>{r.entry.language||'en-IN'} · {r.entry.source||'text'} · {r.entry.status||'completed'}</small></div><h3>{r.entry.question}</h3><p>{r.entry.spoken||r.entry.answer}</p>{r.entry.spoken&&r.entry.spoken!==r.entry.answer&&<details><summary>Original response</summary><p>{r.entry.answer}</p></details>}{r.entry.action&&<small>Action: {r.entry.action}{r.entry.page?' · '+r.entry.page:''}</small>}{r.entry.session&&<small> · Session: {r.entry.session.slice(0,8)}</small>}{Array.isArray(r.entry.rows)&&r.entry.rows.length>0&&<details><summary>Record references ({r.entry.rows.length})</summary>{r.entry.rows.map((x,i)=><p key={i}>{x.reference||x.number} · {x.party||x.title||x.status||''}</p>)}</details>}{r.entry.draft&&<details><summary>Prepared draft instructions</summary><pre>{JSON.stringify(r.entry.draft,null,2)}</pre></details>}{confirm===r.id?<div><button className="ai-danger" disabled={busy} onClick={()=>remove(r.id)}>Confirm delete</button> <button onClick={()=>setConfirm('')}>Cancel</button></div>:<button disabled={busy} onClick={()=>setConfirm(r.id)}>Delete</button>}</article>)}{more&&<button disabled={busy} onClick={()=>load(before)}>Load older conversations</button>}</main>;
+ }
+ export function ErpAssistant(props){
+- const [visible,setVisible]=useState(false),[mic,setMic]=useState(false),[phase,setPhase]=useState('Ready'),[question,setQuestion]=useState(''),[heard,setHeard]=useState(''),[result,setResult]=useState(null),[error,setError]=useState(''),[lang,setLang]=useState('en-IN'),[typing,setTyping]=useState(false),[level,setLevel]=useState(null);
++ const [visible,setVisible]=useState(false),[mic,setMic]=useState(false),[phase,setPhase]=useState('Ready'),[question,setQuestion]=useState(''),[heard,setHeard]=useState(''),[result,setResult]=useState(null),[error,setError]=useState(''),[lang,setLang]=useState('en-IN'),[typing,setTyping]=useState(false),[level,setLevel]=useState(null),[voiceMode,setVoiceMode]=useState('browser');
+  const latest=useRef(props),alive=useRef(true),seq=useRef(0),capture=useRef(null),opening=useRef(false),micEpoch=useRef(0),speaking=useRef(false),session=useRef(crypto.randomUUID()),previous=useRef(''),prevQuestion=useRef(''),voiceRef=useRef(true),handlers=useRef({}),pendingDraft=useRef(null),micEnabled=useRef(false),utteranceId=useRef(0),playEpoch=useRef(0),cloudAudio=useRef(null),playTimer=useRef(null),speechUtterance=useRef(null),playContext=useRef(null);
++ const spokenLocale=useRef(lang);spokenLocale.current=lang;
+  latest.current=props;
+  function interrupt(){clearTimeout(playTimer.current);speechUtterance.current=null;playEpoch.current++;speaking.current=false;globalThis.speechSynthesis?.cancel();if(cloudAudio.current){cloudAudio.current.player.pause();if(cloudAudio.current.url)URL.revokeObjectURL(cloudAudio.current.url);cloudAudio.current=null;}}
+  function stopMic(cancel=true){micEpoch.current++;micEnabled.current=false;capture.current?.stop();capture.current=null;setMic(false);setLevel(null);if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
+@@ -84,12 +85,17 @@
+   }
+  }
+  handlers.current={onSpeech:()=>{if(!alive.current||!micEnabled.current)return;seq.current++;interrupt();utteranceId.current=seq.current;pendingDraft.current=null;setResult(null);setHeard('Capturing your speech…');setError('');setPhase('Listening to you');},onUtterance:audio=>{if(alive.current&&micEnabled.current&&utteranceId.current===seq.current)run({audio,source:'voice',id:utteranceId.current});},onError:e=>{if(alive.current){stopMic();setError(e.message);}}};
+- async function startMic(){if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* capture still has its own error handling */}setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');interrupt();seq.current++;pendingDraft.current=null;if(capture.current){setPhase('Listening');return;}if(opening.current)return;opening.current=true;const epoch=++micEpoch.current;setPhase('Requesting microphone');try{const instance=await openVoiceCapture({onSpeech:()=>handlers.current.onSpeech(),onUtterance:a=>handlers.current.onUtterance(a),onError:e=>handlers.current.onError(e),onLevel:value=>{if(alive.current&&epoch===micEpoch.current)setLevel(value);},isSpeaking:()=>speaking.current});if(!alive.current||epoch!==micEpoch.current){instance.stop();return;}capture.current=instance;micEnabled.current=true;setMic(true);setPhase('Listening');}catch(e){if(alive.current&&epoch===micEpoch.current){setError(e.message||'Microphone permission denied.');setPhase('Ready');}}finally{opening.current=false;}}
++ async function startMic(){if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* capture still has its own error handling */}setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');interrupt();seq.current++;pendingDraft.current=null;if(capture.current){setPhase('Listening');return;}if(opening.current)return;opening.current=true;const epoch=++micEpoch.current;setPhase('Requesting microphone');try{const valid=()=>alive.current&&epoch===micEpoch.current;
++ const rawCapture=async()=>{setVoiceMode('audio');return openVoiceCapture({onSpeech:()=>handlers.current.onSpeech(),onUtterance:a=>handlers.current.onUtterance(a),onError:e=>{if(valid())handlers.current.onError(e);},onLevel:value=>{if(valid())setLevel(value);},isSpeaking:()=>speaking.current});};
++ const fallback=async()=>{if(!valid())return;capture.current?.stop();capture.current=null;setPhase('Switching microphone mode');try{const next=await rawCapture();if(!valid()){next.stop();return;}capture.current=next;setPhase('Listening');}catch(e){if(valid())handlers.current.onError(e);}};
++ let instance;
++ if(globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition){setVoiceMode('browser');instance=openBrowserRecognition({getLanguage:()=>spokenLocale.current,isSpeaking:()=>speaking.current,onReady:()=>{if(valid())setPhase('Listening');},onInterim:text=>{if(valid()&&micEnabled.current){setHeard(text);setPhase('Listening to you');}},onText:text=>{if(valid()&&micEnabled.current){handlers.current.onSpeech();setHeard(text);run({text,source:'voice',id:utteranceId.current});}},onError:()=>{setTimeout(()=>{if(valid())void fallback();},0);}});}else instance=await rawCapture();if(!alive.current||epoch!==micEpoch.current){instance.stop();return;}capture.current=instance;micEnabled.current=true;setMic(true);setPhase('Listening');}catch(e){if(alive.current&&epoch===micEpoch.current){setError(e.message||'Microphone permission denied.');setPhase('Ready');}}finally{opening.current=false;}}
+  function submit(e){e.preventDefault();const q=question.trim();if(!q)return;setQuestion('');interrupt();run({text:q,source:'text'});}
+  return <div className="erp-ai-widget fr35-voice-first fr36-assistant">
+   {visible&&<section className="fr36-notice" aria-label="DFAB AI Assistant">
+    <header><div className="fr36-status" role="status"><i className={mic?'ai-dot active':'ai-dot'}/><span>{phase}{mic?` · ${lang}`:""}</span></div><button className="fr36-close" aria-label="Stop conversation" onClick={()=>{stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');}}>×</button></header>
+-   {mic&&<div className="fr38-mic-level" role="status"><span>{level===null?'Waiting for microphone audio…':level<.001?'Microphone input very low':'Microphone input'}</span><meter min={0} max={1} value={Math.min(1,(level||0)*15)} aria-label="Microphone input level"/></div>}
++   {mic&&voiceMode==='audio'&&<div className="fr38-mic-level" role="status"><span>{level===null?'Waiting for microphone audio…':level<.001?'Microphone input very low':'Microphone input'}</span><meter min={0} max={1} value={Math.min(1,(level||0)*15)} aria-label="Microphone input level"/></div>}
++   {mic&&voiceMode==='browser'&&<div className="fr38-mic-level"><span>Browser voice recognition</span></div>}
+    {heard&&<div className="ai-heard" aria-live="polite"><small>You said</small><p>{heard}</p></div>}
+    {result&&<div className="ai-answer" aria-live="polite"><small>Assistant</small><p>{result.spoken||result.text}</p></div>}
+    {error&&<p className="ai-error" role="alert">{error}</p>}
+--- a/src/erp-assistant-voice.js
++++ b/src/erp-assistant-voice.js
+@@ -50,3 +50,22 @@
+   return {stop};
+  }catch(e){stop();throw e;}
+ }
++
++// FR34-compatible browser speech recognition; no custom amplitude threshold.
++// Restart after each utterance; stop cancels pending restarts and late events.
++export function openBrowserRecognition({onText,onInterim=()=>{},onError,onReady=()=>{},getLanguage=()=> 'en-IN',isSpeaking=()=>false,Recognition=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition}){
++ if(!Recognition)throw Error('Browser speech recognition unavailable.');
++ let closed=false,timer=null,r=null,attempts=0;
++ const stop=()=>{closed=true;clearTimeout(timer);if(r){r.onend=r.onerror=r.onresult=r.onstart=null;try{r.abort();}catch{}r=null;}};
++ const fail=e=>{if(closed)return;stop();onError(e);};
++ const restart=()=>{if(!closed){clearTimeout(timer);timer=setTimeout(start,250);}};
++ function start(){if(closed)return;if(isSpeaking()){restart();return;}try{
++  const instance=new Recognition();r=instance;instance.lang=getLanguage();instance.interimResults=true;instance.continuous=false;let delivered=false;
++  instance.onstart=()=>{if(!closed&&r===instance)onReady();};
++  instance.onresult=e=>{if(closed||r!==instance||delivered||isSpeaking())return;for(let i=e.resultIndex||0;i<e.results.length;i++){const item=e.results[i],text=String(item[0]?.transcript||'').trim();if(!text)continue;if(item.isFinal){delivered=true;attempts=0;onText(text);break;}onInterim(text);}};
++  instance.onerror=e=>{if(closed||r!==instance)return;if(e.error==='no-speech'||e.error==='aborted'){return;}fail(Error('Browser recognition: '+e.error));};
++  instance.onend=()=>{if(closed||r!==instance)return;r=null;restart();};
++  instance.start();attempts=0;
++ }catch(e){if(++attempts>2)fail(e);else restart();}}
++ start();return {stop};
++}
+--- /dev/null
++++ b/tests/erp-assistant-fr39.test.js
+@@ -0,0 +1,15 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {openBrowserRecognition} from '../src/erp-assistant-voice.js';
++class Recognition {
++ static latest;
++ constructor(){Recognition.latest=this;}
++ start(){this.onstart?.();}
++ abort(){this.aborted=true;}
++}
++const result=(text,isFinal)=>({resultIndex:0,results:[Object.assign([{transcript:text}],{isFinal})]});
++test('browser speech delivers interim and final text without audio threshold and ignores duplicate finals',()=>{
++ const interim=[],final=[];const capture=openBrowserRecognition({Recognition,getLanguage:()=> 'ta-IN',onText:t=>final.push(t),onInterim:t=>interim.push(t),onError:e=>assert.fail(e.message)});const r=Recognition.latest;assert.equal(r.lang,'ta-IN');r.onresult(result('hello',false));r.onresult(result('hello there',true));r.onresult(result('hello there',true));assert.deepEqual(interim,['hello']);assert.deepEqual(final,['hello there']);capture.stop();assert.equal(r.aborted,true);assert.equal(r.onresult,null);
++});
++test('browser speech stops pending restart',()=>{let count=0;const capture=openBrowserRecognition({Recognition,onText:()=>count++,onError:e=>assert.fail(e.message),isSpeaking:()=>false});const r=Recognition.latest;r.onend();capture.stop();assert.equal(count,0);});
++test('browser recognition failure is reported for fallback',()=>{const errors=[];const capture=openBrowserRecognition({Recognition,onText:()=>{},onError:e=>errors.push(e.message)});Recognition.latest.onerror({error:'network'});assert.deepEqual(errors,['Browser recognition: network']);capture.stop();});

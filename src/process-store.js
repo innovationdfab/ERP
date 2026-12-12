@@ -227,6 +227,10 @@ export function paymentsFor(invoice,module){
 }
 export function outstanding(doc){return paymentBalance(doc.total??documentAmounts(doc).gross,paymentsFor(doc.number,doc.module));}
 export function requestProcessOpen(module,number){pendingOpen={module,number};}
+export function requestAssistantDraft(document,owner,organization){
+ if(!schemas[document?.module]||document.number||document.status!=='DRAFT'||!owner||!organization)throw Error('A verified unsaved assistant draft is required.');
+ pendingOpen={module:document.module,document:structuredClone(document),edit:true,assistantDraft:true,owner:String(owner),organization:String(organization)};
+}
 export function requestEnquiryMailDraft(document,owner){
  if(document?.module!=='Sales Enquiries'||document.number||document.status!=='DRAFT'||!validMailKey(document.mailImport?.key)||!owner)throw new Error('A verified unsaved Sales Enquiry is required.');
  pendingOpen={module:'Sales Enquiries',document:structuredClone(document),edit:true,mailImport:true,owner:String(owner)};

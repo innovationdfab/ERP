@@ -1,0 +1,8 @@
+{
+  "src/erp-assistant-voice.js": "004c9b9241d58d1f32dee1111ec545a38f47e5d43409e215e30d1534a8276a70",
+  "src/erp-assistant.jsx": "f7a0eea23ba15bea986316ff5f33cd627f7d28f86d117a6edf3bd0384df4f433",
+  "supabase/functions/erp-assistant-intent/index.ts": "253e97f1bbce07daf1d7b3897c134fa1d457efcee69ea6fba33a3321ecfe2eae",
+  "tests/erp-assistant-fr35.test.js": "d3d0886ba86cf8af2f365f987e94859c61f057271474ca471cacf0cf1aca575a",
+  "tests/erp-assistant-fr42.test.js": "76b3e0ce5f8c5fed902967af9072671deafd0c911f68133df4f138cb312501a5",
+  "tests/erp-assistant-fr43.test.js": "3de11c202c608e80e78990385ef3ebaf9c46fc5fe736bb22668cadbe3de9639b"
+}

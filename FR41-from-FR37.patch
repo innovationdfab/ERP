@@ -1,0 +1,318 @@
+diff --git a/src/erp-assistant-voice.js b/src/erp-assistant-voice.js
+index 405617c..de37e78 100644
+--- a/src/erp-assistant-voice.js
++++ b/src/erp-assistant-voice.js
+@@ -23,17 +23,113 @@ export function createSpeechSegmenter(dt,{onSpeech,onUtterance,isSpeaking=()=>fa
+   if(silent>=.95||duration>=17){const captured=chunks,valid=voiced>=.12;chunks=[];pre=[];active=false;voiced=0;silent=0;duration=0;quiet=0;if(valid)onUtterance(captured);}
+  };
+ }
+-export async function openVoiceCapture({onSpeech,onUtterance,onError,isSpeaking=()=>false}){
++// Worklet runs on the audio render thread, delivering 20 ms frames independently
++// of UI rendering. The legacy node is used only if worklet setup is unavailable.
++const workletSource = `class ErpMicProcessor extends AudioWorkletProcessor {
++ constructor(){super();this.frame=new Float32Array(Math.round(sampleRate*.02));this.offset=0;}
++ process(inputs){const input=inputs[0]?.[0];if(input)for(const value of input){this.frame[this.offset++]=value;if(this.offset===this.frame.length){this.port.postMessage(this.frame,[this.frame.buffer]);this.frame=new Float32Array(Math.round(sampleRate*.02));this.offset=0;}}return true;}
++}registerProcessor('erp-mic-capture',ErpMicProcessor);`;
++export async function openVoiceCapture({onSpeech,onUtterance,onError,onLevel=()=>{},isSpeaking=()=>false}){
+  const AC=globalThis.AudioContext||globalThis.webkitAudioContext;
+  if(!navigator.mediaDevices?.getUserMedia||!AC)throw Error('Microphone capture requires localhost or HTTPS and a supported browser.');
+- const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+- let ctx,source,processor,gain,closed=false;const stop=()=>{if(closed)return;closed=true;try{processor?.disconnect();source?.disconnect();gain?.disconnect();}catch{/* already disconnected */}stream.getTracks().forEach(t=>t.stop());if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});};
++ let stream,ctx,source,processor,gain,timer,closed=false,objectUrl,lastFrame=0,lastLevel=0;
++ const stop=()=>{if(closed)return;closed=true;clearInterval(timer);if(objectUrl)URL.revokeObjectURL(objectUrl);try{if(processor?.port)processor.port.onmessage=null;else if(processor)processor.onaudioprocess=null;processor?.disconnect();source?.disconnect();gain?.disconnect();}catch{/* already disconnected */}stream?.getTracks().forEach(t=>t.stop());if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});};
+  try{
+-  ctx=new AC();await ctx.resume();if(ctx.state!=='running')throw Error('Microphone audio is suspended. Click the robot again and allow microphone access.');source=ctx.createMediaStreamSource(stream);processor=ctx.createScriptProcessor(4096,1,1);gain=ctx.createGain();gain.gain.value=0;source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);
+-  const segment=createSpeechSegmenter(4096/ctx.sampleRate,{onSpeech,isSpeaking,onUtterance:chunks=>{try{onUtterance(wavBase64(chunks,ctx.sampleRate));}catch(e){onError(e);}}});
+-  processor.onaudioprocess=e=>{if(!closed)segment(new Float32Array(e.inputBuffer.getChannelData(0)));};
+-  ctx.onstatechange=()=>{if(!closed&&ctx.state==='suspended'){ctx.resume().catch(()=>{if(!closed)onError(Error('Microphone audio was suspended. Restart the assistant.'));});}};
++  // Start the context while the robot click still grants user activation.
++  ctx=new AC();const resumed=ctx.resume();resumed.catch(()=>{});
++  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
++  await resumed;if(ctx.state!=='running')await ctx.resume();if(ctx.state!=='running')throw Error('Microphone audio is suspended. Click the robot again and allow microphone access.');
++  source=ctx.createMediaStreamSource(stream);gain=ctx.createGain();gain.gain.value=0;
++  const makeReceiver=dt=>{const segment=createSpeechSegmenter(dt,{onSpeech,isSpeaking,onUtterance:chunks=>{try{onUtterance(wavBase64(chunks,ctx.sampleRate));}catch(e){onError(e);}}});return frame=>{if(closed||!frame.length)return;lastFrame=Date.now();if(lastFrame-lastLevel>=100){lastLevel=lastFrame;let sum=0;for(const v of frame)sum+=v*v;onLevel(Math.sqrt(sum/frame.length));}segment(frame);};};
++  if(ctx.audioWorklet&&globalThis.AudioWorkletNode){try{objectUrl=URL.createObjectURL(new Blob([workletSource],{type:'application/javascript'}));await ctx.audioWorklet.addModule(objectUrl);processor=new AudioWorkletNode(ctx,'erp-mic-capture',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});const receive=makeReceiver(Math.round(ctx.sampleRate*.02)/ctx.sampleRate);processor.port.onmessage=e=>receive(e.data);processor.onprocessorerror=()=>{if(!closed){stop();onError(Error('Microphone audio processor stopped. Restart the assistant.'));}};}catch{processor?.disconnect();processor=null;}finally{if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}}}
++  if(!processor){processor=ctx.createScriptProcessor(1024,1,1);const receive=makeReceiver(1024/ctx.sampleRate);processor.onaudioprocess=e=>receive(new Float32Array(e.inputBuffer.getChannelData(0)));}
++  source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);lastFrame=Date.now();
++  timer=setInterval(()=>{if(!closed&&Date.now()-lastFrame>5000){stop();onError(Error('Microphone is connected but no audio frames are arriving. Check Windows microphone access and the selected input device, then restart the assistant.'));}},1000);
++  ctx.onstatechange=()=>{if(!closed&&ctx.state==='suspended'){ctx.resume().catch(()=>{if(!closed){stop();onError(Error('Microphone audio was suspended. Restart the assistant.'));}});}};
+   for(const track of stream.getTracks())track.onended=()=>{if(!closed){stop();onError(Error('Microphone disconnected.'));}};
+   return {stop};
+  }catch(e){stop();throw e;}
+ }
++
++// FR34-compatible browser speech recognition; no custom amplitude threshold.
++// Restart after each utterance; stop cancels pending restarts and late events.
++export function openBrowserRecognition({onText,onInterim=()=>{},onError,onReady=()=>{},getLanguage=()=> 'en-IN',isSpeaking=()=>false,Recognition=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition}){
++ if(!Recognition)throw Error('Browser speech recognition unavailable.');
++ let closed=false,timer=null,r=null,attempts=0;
++ const stop=()=>{closed=true;clearTimeout(timer);if(r){r.onend=r.onerror=r.onresult=r.onstart=null;try{r.abort();}catch{}r=null;}};
++ const fail=e=>{if(closed)return;stop();onError(e);};
++ const restart=()=>{if(!closed){clearTimeout(timer);timer=setTimeout(start,250);}};
++ function start(){if(closed)return;if(isSpeaking()){restart();return;}try{
++  const instance=new Recognition();r=instance;instance.lang=getLanguage();instance.interimResults=true;instance.continuous=false;let delivered=false;
++  instance.onstart=()=>{if(!closed&&r===instance)onReady();};
++  instance.onresult=e=>{if(closed||r!==instance||delivered||isSpeaking())return;for(let i=e.resultIndex||0;i<e.results.length;i++){const item=e.results[i],text=String(item[0]?.transcript||'').trim();if(!text)continue;if(item.isFinal){delivered=true;attempts=0;onText(text);break;}onInterim(text);}};
++  instance.onerror=e=>{if(closed||r!==instance)return;if(e.error==='no-speech'||e.error==='aborted'){return;}fail(Error('Browser recognition: '+e.error));};
++  instance.onend=()=>{if(closed||r!==instance)return;r=null;restart();};
++  instance.start();attempts=0;
++ }catch(e){if(++attempts>2)fail(e);else restart();}}
++ start();return {stop};
++}
++
++// Original FR34 receiver: one native recognition instance per utterance,
++// final-only results, and the first result's transcript. No PCM capture.
++export function openOriginalRecognition({onText,onError,onReady=()=>{},onSpeech=()=>{},onRetry=()=>{},getLanguage=()=> 'en-IN',isBusy=()=>false,Recognition=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition,retryMs=350}){
++ if(!Recognition)throw Error('Speech recognition is unavailable in this browser. Use Chrome or Edge.');
++ let closed=false,r=null,timer=null;
++ function detach(){const instance=r;r=null;if(instance){instance.onstart=instance.onend=instance.onerror=instance.onresult=instance.onspeechstart=null;try{instance.abort();}catch{/* already stopped */}}}
++ function stop(){closed=true;clearTimeout(timer);detach();}
++ function fail(error){if(closed)return;stop();onError(error);}
++ function restart(){if(closed)return;clearTimeout(timer);timer=setTimeout(start,retryMs);}
++ function pause(){if(closed)return;detach();restart();}
++ function start(){if(closed)return;if(isBusy()){restart();return;}
++  try{
++   const instance=new Recognition();r=instance;instance.lang=getLanguage();instance.interimResults=false;instance.continuous=false;let delivered=false;
++   const live=()=>!closed&&r===instance;
++   instance.onstart=()=>{if(live())onReady();};
++   instance.onspeechstart=()=>{if(live()&&!isBusy())onSpeech();};
++   instance.onresult=e=>{if(!live()||delivered||isBusy())return;const text=String(e.results?.[0]?.[0]?.transcript||'').trim();if(!text)return;delivered=true;onText(text);};
++   instance.onerror=e=>{if(!live())return;if(e.error==='no-speech'){onRetry('No speech detected. Listening again…');return;}if(e.error==='aborted'){return;}fail(Error('Speech recognition: '+(e.error||'unknown error')));};
++   instance.onend=()=>{if(!live())return;r=null;restart();};
++   instance.start();
++  }catch(e){fail(e);}
++ }
++ start();return {stop,pause};
++}
++
++// FR41: record actual microphone audio without relying on browser speech services
++// or a volume gate. Each bounded recording is decoded into the existing WAV API.
++export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus=()=>{},isBusy=()=>false,windowMs=8000,retryMs=250,mediaDevices=globalThis.navigator?.mediaDevices,Recorder=globalThis.MediaRecorder,AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext}){
++ if(!mediaDevices?.getUserMedia||!Recorder||!AudioContextClass)throw Error('Audio recording is unavailable. Use Chrome on localhost or HTTPS.');
++ let closed=false,stream=null,recorder=null,timer=null,ctx=null,generation=0;
++ const clear=()=>{clearTimeout(timer);timer=null;};
++ const releaseRecorder=()=>{const r=recorder;recorder=null;if(r){r.ondataavailable=r.onstop=r.onerror=r.onstart=null;if(r.state!=='inactive')try{r.stop();}catch{/* stopped */}}};
++ const enable=value=>{for(const track of stream?.getAudioTracks()||[])track.enabled=value;};
++ const stop=()=>{if(closed)return;closed=true;generation++;clear();releaseRecorder();stream?.getTracks().forEach(t=>{t.onended=null;t.stop();});stream=null;if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});};
++ const fail=e=>{if(closed)return;stop();onError(e instanceof Error?e:Error(String(e)));};
++ const schedule=()=>{if(!closed){clear();timer=setTimeout(start,retryMs);}};
++ const pause=()=>{if(closed)return;generation++;clear();releaseRecorder();enable(false);schedule();};
++ async function decode(blob){
++  const buffer=await ctx.decodeAudioData(await blob.arrayBuffer());
++  if(!buffer.length||!buffer.numberOfChannels)throw Error('Microphone returned an empty recording.');
++  const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
++  // Select the strongest channel instead of averaging potentially cancelling stereo signals.
++  let best=channels[0],bestPeak=0;for(const channel of channels){let peak=0;for(const value of channel)peak=Math.max(peak,Math.abs(value));if(peak>bestPeak){best=channel;bestPeak=peak;}}
++  if(!bestPeak)throw Error('Microphone recorded digital silence. Check the selected Chrome input device.');
++  const gain=Math.max(1,Math.min(12,.4/bestPeak));const data=Float32Array.from(best,v=>Math.max(-1,Math.min(1,v*gain)));
++  return wavBase64([data],buffer.sampleRate);
++ }
++ function start(){if(closed||!stream)return;if(isBusy()){enable(false);schedule();return;}
++  clear();const id=++generation;const live=()=>!closed&&id===generation;const chunks=[];
++  try{
++   enable(true);const mime=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4'].find(t=>Recorder.isTypeSupported?.(t));
++   const r=new Recorder(stream,mime?{mimeType:mime}:undefined);recorder=r;
++   r.ondataavailable=e=>{if(live()&&e.data?.size)chunks.push(e.data);};
++   r.onerror=e=>{if(live())fail(Error('Microphone recording failed: '+(e.error?.message||'unknown recorder error')));};
++   r.onstart=()=>{if(live())onReady();};
++   r.onstop=async()=>{if(!live())return;clear();recorder=null;enable(false);onStatus('Decoding microphone recording…');try{if(!chunks.length)throw Error('No microphone audio was recorded.');const audio=await decode(new Blob(chunks,{type:r.mimeType||chunks[0].type}));if(!live())return;onAudio(audio);schedule();}catch(e){if(live())fail(e);}};
++   r.start();timer=setTimeout(()=>{if(live()&&r.state==='recording'){onStatus('Recording complete — processing…');try{r.stop();}catch(e){fail(e);}}},windowMs);
++  }catch(e){fail(e);}
++ }
++ // Return a cancellable handle immediately, including while permission is pending.
++ try{ctx=new AudioContextClass();const resumed=ctx.resume();resumed.catch(()=>{});void(async()=>{try{const acquired=await mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:true},video:false});if(closed){acquired.getTracks().forEach(t=>t.stop());return;}stream=acquired;for(const track of stream.getAudioTracks())track.onended=()=>fail(Error('Microphone disconnected.'));await resumed;if(closed)return;start();}catch(e){fail(e);}})();}catch(e){queueMicrotask(()=>fail(e));}
++ return {stop,pause};
++}
+diff --git a/src/erp-assistant.jsx b/src/erp-assistant.jsx
+index 16097af..d09e091 100644
+--- a/src/erp-assistant.jsx
++++ b/src/erp-assistant.jsx
+@@ -1,7 +1,7 @@
+ import React,{useEffect,useRef,useState} from 'react';
+ import {rpc,invokeFunction} from './backend/supabase-rest.js';
+ import {localPlan,localConversation,validateExtendedPlan,answerRows,packHistory,unpackHistory,selectTasks,validLocale,scriptLocale} from './erp-assistant-model.js';
+-import {openVoiceCapture} from './erp-assistant-voice.js';
++import {openRecordedRecognition} from './erp-assistant-voice.js';
+ import {todayISO} from './erp-utils.js';
+ import './erp-assistant.css';
+ import {parseControl,runWorkspaceCommand,assistantWorkspaceContext,scrollErp} from './erp-assistant-control.js';
+@@ -17,22 +17,23 @@ export function AssistantHistory({token}){
+ }
+ export function ErpAssistant(props){
+  const [visible,setVisible]=useState(false),[mic,setMic]=useState(false),[phase,setPhase]=useState('Ready'),[question,setQuestion]=useState(''),[heard,setHeard]=useState(''),[result,setResult]=useState(null),[error,setError]=useState(''),[lang,setLang]=useState('en-IN'),[typing,setTyping]=useState(false);
+- const latest=useRef(props),alive=useRef(true),seq=useRef(0),capture=useRef(null),opening=useRef(false),micEpoch=useRef(0),speaking=useRef(false),session=useRef(crypto.randomUUID()),previous=useRef(''),prevQuestion=useRef(''),voiceRef=useRef(true),handlers=useRef({}),pendingDraft=useRef(null),micEnabled=useRef(false),utteranceId=useRef(0),playEpoch=useRef(0),cloudAudio=useRef(null),playTimer=useRef(null),speechUtterance=useRef(null),playContext=useRef(null);
++ const latest=useRef(props),alive=useRef(true),seq=useRef(0),capture=useRef(null),opening=useRef(false),micEpoch=useRef(0),speaking=useRef(false),session=useRef(crypto.randomUUID()),previous=useRef(''),prevQuestion=useRef(''),voiceRef=useRef(true),pendingDraft=useRef(null),micEnabled=useRef(false),processing=useRef(false),playEpoch=useRef(0),cloudAudio=useRef(null),playTimer=useRef(null),speechUtterance=useRef(null),playContext=useRef(null);
++ const spokenLocale=useRef(lang);spokenLocale.current=lang;
+  latest.current=props;
+  function interrupt(){clearTimeout(playTimer.current);speechUtterance.current=null;playEpoch.current++;speaking.current=false;globalThis.speechSynthesis?.cancel();if(cloudAudio.current){cloudAudio.current.player.pause();if(cloudAudio.current.url)URL.revokeObjectURL(cloudAudio.current.url);cloudAudio.current=null;}}
+- function stopMic(cancel=true){micEpoch.current++;micEnabled.current=false;capture.current?.stop();capture.current=null;setMic(false);if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
++ function stopMic(cancel=true){micEpoch.current++;micEnabled.current=false;capture.current?.stop();capture.current=null;setMic(false);processing.current=false;if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
+  useEffect(()=>{alive.current=true;const hide=()=>{if(document.visibilityState!=='visible')stopMic();};document.addEventListener('visibilitychange',hide);return()=>{alive.current=false;seq.current++;micEpoch.current++;capture.current?.stop();capture.current=null;interrupt();playContext.current?.close().catch(()=>{});playContext.current=null;document.removeEventListener('visibilitychange',hide);};},[]);
+  const current=id=>alive.current&&seq.current===id;
+  function speak(text,locale,id=seq.current){
+   if(!voiceRef.current||!current(id))return false;interrupt();const epoch=playEpoch.current;const live=()=>current(id)&&playEpoch.current===epoch&&voiceRef.current;
+   const done=()=>{if(live()){speaking.current=false;setPhase(micEnabled.current?'Listening':'Ready');}};
+   const language=validLocale(locale),synth=globalThis.speechSynthesis,voices=synth?.getVoices()||[];const v=voices.find(v=>v.lang.toLowerCase()===language.toLowerCase())||voices.find(v=>v.lang.toLowerCase().split('-')[0]===language.split('-')[0]);
+-  if(synth&&globalThis.SpeechSynthesisUtterance&&(v||language.startsWith('en-')&&!voices.length)){
++  if(synth&&globalThis.SpeechSynthesisUtterance&&(v||language.startsWith('en-'))){
+    const u=new SpeechSynthesisUtterance(text.slice(0,3500));u.lang=language;if(v)u.voice=v;speechUtterance.current=u;speaking.current=true;setPhase('Preparing voice');let started=false;
+    const fallback=()=>{if(!live())return;clearTimeout(playTimer.current);playEpoch.current++;synth.cancel();speechUtterance.current=null;speaking.current=false;playCloud(text,language,id);};
+    u.onstart=()=>{if(live()){started=true;clearTimeout(playTimer.current);setPhase('Speaking');}};
+    u.onend=()=>{if(live()){clearTimeout(playTimer.current);speechUtterance.current=null;done();}};
+-   u.onerror=e=>{if(live()&&!['interrupted','canceled'].includes(e.error))fallback();};
++   u.onerror=()=>{if(live())fallback();};
+    try{synth.resume();synth.speak(u);if(!started)playTimer.current=setTimeout(()=>{if(!started)fallback();},2500);}catch{fallback();}return true;
+   }
+   return playCloud(text,language,id);
+@@ -41,13 +42,13 @@ export function ErpAssistant(props){
+   if(!current(id))return false;interrupt();const epoch=playEpoch.current;const live=()=>current(id)&&playEpoch.current===epoch&&voiceRef.current;const done=()=>{if(live()){speaking.current=false;setPhase(micEnabled.current?'Listening':'Ready');}};
+   // Cloud fallback uses the same existing Gemini key only when the optional
+   // server-side TTS model is configured; no additional key or telephone service.
+-  setPhase('Preparing voice');const snippet=text.length>1200?text.slice(0,1199).replace(/\s+\S*$/,'')+'…':text;
++  speaking.current=true;setPhase('Preparing voice');const snippet=text.length>1200?text.slice(0,1199).replace(/\s+\S*$/,'')+'…':text;
+   (async()=>{try{const reply=await invokeFunction('erp-assistant-intent',{speak:snippet,language},{accessToken:latest.current.token,timeoutMs:45000});if(!live())return;if(typeof reply.audio!=='string'||!reply.audio.startsWith('UklGR')||reply.audio.length>8000000)throw Error('Invalid voice response.');const bytes=Uint8Array.from(atob(reply.audio),c=>c.charCodeAt(0));const ctx=playContext.current;if(ctx&&ctx.state==='running'){const buffer=await ctx.decodeAudioData(bytes.buffer);if(!live())return;const node=ctx.createBufferSource();node.buffer=buffer;node.connect(ctx.destination);const player={pause:()=>{try{node.stop();}catch{/* already stopped */}}};cloudAudio.current={player,url:null};node.onended=()=>{if(cloudAudio.current?.player===player)cloudAudio.current=null;done();};speaking.current=true;setPhase('Speaking');node.start();return;}const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),player=new Audio(url);cloudAudio.current={player,url};const cleanup=()=>{if(cloudAudio.current?.player===player){cloudAudio.current=null;URL.revokeObjectURL(url);}};player.onended=()=>{cleanup();done();};player.onerror=()=>{cleanup();if(live()){done();setError('Cloud voice playback failed. The text reply remains available.');}};speaking.current=true;setPhase('Speaking');await player.play();}catch(e){if(live()){interrupt();setPhase(micEnabled.current?'Listening':'Ready');setError('Voice playback failed: '+e.message+'. Check speaker output and the configured TTS model.');}}})();return true;
+  }
+  async function persist(entry,token){try{await save(token,crypto.randomUUID(),entry);}catch(e){if(alive.current)setError('History not saved: '+e.message);}}
+  async function run({text='',audio='',source='text',id=++seq.current}){
+   if(!alive.current)return;const api=latest.current,token=api.token,conversation=session.current;const initialWorkspace=assistantWorkspaceContext(api.currentPage);const workspace=initialWorkspace?{document:initialWorkspace.document,editing:initialWorkspace.editing,fields:initialWorkspace.fields,visibleRows:initialWorkspace.visibleRows.map(r=>({row:r.row})),sections:initialWorkspace.sections}:null;let q=String(text).trim().slice(0,2000),locale=scriptLocale(q),plan,res,started=new Date().toISOString();if(!q&&!audio)return;
+-  if(current(id)){setVisible(true);setError('');setResult(null);setHeard(q||'Recognizing your speech…');setPhase(audio?'Understanding speech':'Thinking');pendingDraft.current=null;}
++  if(current(id)){processing.current=true;setVisible(true);setError('');setResult(null);setHeard(q||'Recognizing your speech…');setPhase(audio?'Transcribing speech…':'Thinking');pendingDraft.current=null;}
+   try{
+    const local=q&&locale==='en-IN'&&!/\b(pannu|pannunga|evlo|evvalavu|enna|inniku|innaiku|inikki|kitna|kitne|dikhao|karo|kannada|tamil|hindi|telugu|malayalam)\b/i.test(q)&&(parseControl(q)||localConversation(q,api.pages)||(/\b(details|status)\s+(of|for)\b/i.test(q)&&q.match(/\b[A-Z][A-Z0-9-]*\/\d{2,4}\/[A-Z0-9-]+\b/i)?{action:'detail',term:q.match(/\b[A-Z][A-Z0-9-]*\/\d{2,4}\/[A-Z0-9-]+\b/i)[0]}:localPlan(q,api.pages,previous.current)));
+    plan=local||null;
+@@ -79,16 +80,33 @@ export function ErpAssistant(props){
+   finally{
+    if(!alive.current)return;
+    const interrupted=!current(id);if(interrupted&&!res?.failed)res={text:'Interrupted before completing this request.'};
+-   if(current(id)){setHeard(q||'Speech could not be recognized');setResult(res);setLang(locale);setPhase(micEnabled.current?'Listening':'Ready');if(res?.text)try{speak(res.spoken||res.text,res.replyLocale||locale,id);}catch(e){setError('Voice playback unavailable: '+e.message);}}
+-   if((q||audio)&&res)await persist({session:conversation,question:q||'[Speech could not be recognized]',answer:res.text,language:locale,reply_language:res.replyLocale||locale,spoken:res.spoken||'',page:res.page||plan?.page||'',rows:res.rows||[],action:plan?.action==='control'?`control:${plan.operation}`:plan?.action||'',source,status:interrupted?'interrupted':res.failed?'error':'completed',started_at:started,finished_at:new Date().toISOString(),...(res.draft?{draft:res.draft}:{})},token);
++   if(current(id)){processing.current=false;setHeard(q||'Speech could not be recognized');setResult(res);setLang(locale);if(audio&&res?.failed){stopMic(false);setTyping(true);setPhase('Voice paused — click X and restart');setError(res.text);}else{setPhase(micEnabled.current?'Listening':'Ready');if(res?.text)try{speak(res.spoken||res.text,res.replyLocale||locale,id);}catch(e){setError('Voice playback unavailable: '+e.message);}}}
++   if(q&&res)await persist({session:conversation,question:q||'[Speech could not be recognized]',answer:res.text,language:locale,reply_language:res.replyLocale||locale,spoken:res.spoken||'',page:res.page||plan?.page||'',rows:res.rows||[],action:plan?.action==='control'?`control:${plan.operation}`:plan?.action||'',source,status:interrupted?'interrupted':res.failed?'error':'completed',started_at:started,finished_at:new Date().toISOString(),...(res.draft?{draft:res.draft}:{})},token);
+   }
+  }
+- handlers.current={onSpeech:()=>{if(!alive.current||!micEnabled.current)return;seq.current++;interrupt();utteranceId.current=seq.current;pendingDraft.current=null;setResult(null);setHeard('Capturing your speech…');setError('');setPhase('Listening to you');},onUtterance:audio=>{if(alive.current&&micEnabled.current&&utteranceId.current===seq.current)run({audio,source:'voice',id:utteranceId.current});},onError:e=>{if(alive.current){stopMic();setError(e.message);}}};
+- async function startMic(){if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* capture still has its own error handling */}setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');interrupt();seq.current++;pendingDraft.current=null;if(capture.current){setPhase('Listening');return;}if(opening.current)return;opening.current=true;const epoch=++micEpoch.current;setPhase('Requesting microphone');try{const instance=await openVoiceCapture({onSpeech:()=>handlers.current.onSpeech(),onUtterance:a=>handlers.current.onUtterance(a),onError:e=>handlers.current.onError(e),isSpeaking:()=>speaking.current});if(!alive.current||epoch!==micEpoch.current){instance.stop();return;}capture.current=instance;micEnabled.current=true;setMic(true);setPhase('Listening');}catch(e){if(alive.current&&epoch===micEpoch.current){setError(e.message||'Microphone permission denied.');setPhase('Ready');}}finally{opening.current=false;}}
+- function submit(e){e.preventDefault();const q=question.trim();if(!q)return;setQuestion('');interrupt();run({text:q,source:'text'});}
++ function startMic(){
++  if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}
++  setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');interrupt();seq.current++;pendingDraft.current=null;processing.current=false;
++  opening.current=true;const epoch=++micEpoch.current;const valid=()=>alive.current&&epoch===micEpoch.current;
++  setPhase('Requesting microphone');micEnabled.current=true;
++  try{
++   // MediaRecorder captures audio even when browser speech recognition fails.
++   const instance=openRecordedRecognition({isBusy:()=>processing.current||speaking.current,
++    onReady:()=>{if(valid()){setMic(true);setPhase('Listening');setError('');}},
++    onStatus:message=>{if(valid())setPhase(message);},
++    onAudio:audio=>{if(!valid()||!micEnabled.current)return;setHeard('Recognizing your speech…');setPhase('Transcribing speech…');processing.current=true;const id=++seq.current;void run({audio,source:'voice',id}).catch(e=>{if(current(id)){stopMic(false);setError(e.message||'Assistant request failed.');setTyping(true);}});},
++    onError:e=>{if(valid()){stopMic();setError(e.message);setTyping(true);setPhase('Microphone stopped — click X and restart');}}
++   });
++   if(!valid()){instance.stop();return;}capture.current=instance;
++   // Unlock playback separately during the user gesture.
++   try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* playback fallback remains available */}
++  }catch(e){if(valid()){stopMic();setError(e.message||'Microphone permission denied.');}}finally{opening.current=false;}
++ }
++ function submit(e){e.preventDefault();const q=question.trim();if(!q)return;setQuestion('');interrupt();processing.current=true;capture.current?.pause();const id=++seq.current;void run({text:q,source:'text',id}).catch(e=>{if(current(id)){processing.current=false;setError(e.message||'Assistant request failed.');setPhase('Ready');}});}
+  return <div className="erp-ai-widget fr35-voice-first fr36-assistant">
+   {visible&&<section className="fr36-notice" aria-label="DFAB AI Assistant">
+    <header><div className="fr36-status" role="status"><i className={mic?'ai-dot active':'ai-dot'}/><span>{phase}{mic?` · ${lang}`:""}</span></div><button className="fr36-close" aria-label="Stop conversation" onClick={()=>{stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');}}>×</button></header>
++   {mic&&<div className="fr38-mic-level"><span>FR41 · Speak now (8-second recording) · Gemini transcription</span></div>}
+    {heard&&<div className="ai-heard" aria-live="polite"><small>You said</small><p>{heard}</p></div>}
+    {result&&<div className="ai-answer" aria-live="polite"><small>Assistant</small><p>{result.spoken||result.text}</p></div>}
+    {error&&<p className="ai-error" role="alert">{error}</p>}
+diff --git a/tests/erp-assistant-fr35.test.js b/tests/erp-assistant-fr35.test.js
+index 6607f5b..447cd2b 100644
+--- a/tests/erp-assistant-fr35.test.js
++++ b/tests/erp-assistant-fr35.test.js
+@@ -14,5 +14,5 @@ test('draft rejects unknown parties, products, invalid qty/date, unsupported fie
+ test('WAV payload is mono 16-bit PCM, 16 kHz with accurate sample data size',()=>{const wav=Buffer.from(wavBase64([Float32Array.from({length:4800},()=>.5)],48000),'base64');assert.equal(wav.toString('ascii',0,4),'RIFF');assert.equal(wav.toString('ascii',8,12),'WAVE');assert.equal(wav.readUInt32LE(24),16000);assert.equal(wav.readUInt16LE(22),1);assert.equal(wav.readUInt16LE(34),16);assert.equal(wav.readUInt32LE(40),3200);assert.equal(wav.length,3244);assert.equal(wav.readInt16LE(44),16383);});
+ test('voice history retains transcript, response, language, source and session in compressed entry',async()=>{const entry={session:'test',question:'வணக்கம்',answer:'வணக்கம்',spoken:'வணக்கம்',language:'ta-IN',source:'voice',status:'completed'};assert.deepEqual(await unpackHistory(await packHistory(entry)),entry);});
+ test('delete all uses authenticated organization and user scope; no transaction table deletion',()=>{const sql=fs.readFileSync(new URL('../ERP_AI_ASSISTANT_FR35.sql',import.meta.url),'utf8');assert.match(sql,/delete from public\.erp_assistant_history_fr34 where organization_id=org and user_id=u/i);assert.match(sql,/auth\.uid\(\)/);assert.match(sql,/erp_has_permission\('ERP\.VIEW'\)/);assert.match(sql,/revoke all on function public\.erp_assistant_delete_all\(\) from public,anon/i);});
+-test('voice launch and pending draft handoff maintain user/org boundaries',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8'), form=fs.readFileSync(new URL('../src/process-workspace.jsx',import.meta.url),'utf8');assert.match(ui,/onClick=\{startMic\}/);assert.match(ui,/onSpeech:.*seq\.current\+\+;interrupt\(\)/);assert.match(ui,/erp_assistant_delete_all/);assert.match(form,/next\?\.assistantDraft.*next\.owner.*next\.organization/);});
++test('voice launch and pending draft handoff maintain user/org boundaries',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8'), form=fs.readFileSync(new URL('../src/process-workspace.jsx',import.meta.url),'utf8');assert.match(ui,/onClick=\{startMic\}/);assert.match(ui,/onAudio:audio=>.*const id=\+\+seq\.current;void run/);assert.match(ui,/erp_assistant_delete_all/);assert.match(form,/next\?\.assistantDraft.*next\.owner.*next\.organization/);});
+ test('cloud voice fallback is server-configurable and uses WAV response, no new client secret',()=>{const backend=fs.readFileSync(new URL('../supabase/functions/erp-assistant-intent/index.ts',import.meta.url),'utf8');assert.match(backend,/ERP_ASSISTANT_TTS_MODEL/);assert.match(backend,/responseModalities:\['AUDIO'\]/);assert.match(backend,/Cloud voice is not configured/);assert.match(backend,/Gemini API error \$\{response.status\}/);});
+diff --git a/tests/erp-assistant-fr38.test.js b/tests/erp-assistant-fr38.test.js
+new file mode 100644
+index 0000000..4e95f13
+--- /dev/null
++++ b/tests/erp-assistant-fr38.test.js
+@@ -0,0 +1,10 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {openVoiceCapture} from '../src/erp-assistant-voice.js';
++test('legacy fallback receives short frames, reports input and releases microphone',async()=>{
++ const oldAC=globalThis.AudioContext,oldNav=Object.getOwnPropertyDescriptor(globalThis,'navigator');let processor,stopped=0,levels=[],utterances=0,starts=0;
++ const node=()=>({connect(){},disconnect(){}});
++ const track={stop(){stopped++;}};
++ class AC{state='running';sampleRate=48000;destination={};resume(){return Promise.resolve();}close(){this.state='closed';return Promise.resolve();}createMediaStreamSource(){return node();}createGain(){return {...node(),gain:{value:1}};}createScriptProcessor(n){assert.equal(n,1024);processor=node();return processor;}}
++ try{globalThis.AudioContext=AC;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[track]})}}});const capture=await openVoiceCapture({onSpeech:()=>starts++,onUtterance:()=>utterances++,onError:e=>assert.fail(e.message),onLevel:v=>levels.push(v)});const feed=v=>processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(1024).fill(v)}});for(let i=0;i<25;i++)feed(.03);for(let i=0;i<60;i++)feed(.0001);assert.equal(starts,1);assert.equal(utterances,1);assert.ok(levels[0]>.02);capture.stop();capture.stop();assert.equal(stopped,1);assert.equal(processor.onaudioprocess,null);}finally{globalThis.AudioContext=oldAC;if(oldNav)Object.defineProperty(globalThis,'navigator',oldNav);else delete globalThis.navigator;}
++});
+diff --git a/tests/erp-assistant-fr39.test.js b/tests/erp-assistant-fr39.test.js
+new file mode 100644
+index 0000000..4085c50
+--- /dev/null
++++ b/tests/erp-assistant-fr39.test.js
+@@ -0,0 +1,15 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {openBrowserRecognition} from '../src/erp-assistant-voice.js';
++class Recognition {
++ static latest;
++ constructor(){Recognition.latest=this;}
++ start(){this.onstart?.();}
++ abort(){this.aborted=true;}
++}
++const result=(text,isFinal)=>({resultIndex:0,results:[Object.assign([{transcript:text}],{isFinal})]});
++test('browser speech delivers interim and final text without audio threshold and ignores duplicate finals',()=>{
++ const interim=[],final=[];const capture=openBrowserRecognition({Recognition,getLanguage:()=> 'ta-IN',onText:t=>final.push(t),onInterim:t=>interim.push(t),onError:e=>assert.fail(e.message)});const r=Recognition.latest;assert.equal(r.lang,'ta-IN');r.onresult(result('hello',false));r.onresult(result('hello there',true));r.onresult(result('hello there',true));assert.deepEqual(interim,['hello']);assert.deepEqual(final,['hello there']);capture.stop();assert.equal(r.aborted,true);assert.equal(r.onresult,null);
++});
++test('browser speech stops pending restart',()=>{let count=0;const capture=openBrowserRecognition({Recognition,onText:()=>count++,onError:e=>assert.fail(e.message),isSpeaking:()=>false});const r=Recognition.latest;r.onend();capture.stop();assert.equal(count,0);});
++test('browser recognition failure is reported for fallback',()=>{const errors=[];const capture=openBrowserRecognition({Recognition,onText:()=>{},onError:e=>errors.push(e.message)});Recognition.latest.onerror({error:'network'});assert.deepEqual(errors,['Browser recognition: network']);capture.stop();});
+diff --git a/tests/erp-assistant-fr40.test.js b/tests/erp-assistant-fr40.test.js
+new file mode 100644
+index 0000000..2780138
+--- /dev/null
++++ b/tests/erp-assistant-fr40.test.js
+@@ -0,0 +1,21 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import {openOriginalRecognition} from '../src/erp-assistant-voice.js';
++class Recognition {
++ static instances=[];
++ constructor(){Recognition.instances.push(this);}
++ start(){this.onstart?.();}
++ abort(){this.aborted=true;}
++}
++const latest=()=>Recognition.instances.at(-1);
++const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
++test('FR34 final-only receiver accepts original result shape even without isFinal',()=>{
++ const texts=[];let ready=0;const capture=openOriginalRecognition({Recognition,onText:t=>texts.push(t),onReady:()=>ready++,onError:e=>assert.fail(e.message)});const r=latest();assert.equal(ready,1);assert.equal(r.lang,'en-IN');assert.equal(r.interimResults,false);assert.equal(r.continuous,false);r.onresult({results:[[{transcript:'Good morning'}]]});r.onresult({results:[[{transcript:'Good morning'}]]});assert.deepEqual(texts,['Good morning']);capture.stop();assert.equal(r.aborted,true);assert.equal(r.onresult,null);
++});
++test('receiver waits until ERP processing and playback are finished before rearming',async()=>{
++ let busy=false;const texts=[];const capture=openOriginalRecognition({Recognition,isBusy:()=>busy,retryMs:10,onText:t=>{texts.push(t);busy=true;},onError:e=>assert.fail(e.message)});try{const r=latest();r.onresult({results:[[{transcript:'hello'}]]});r.onend();await wait(35);assert.equal(latest(),r);busy=false;await wait(35);assert.notEqual(latest(),r);assert.deepEqual(texts,['hello']);}finally{capture.stop();}
++});
++test('network or permission errors are exposed and do not silently switch to audio capture',()=>{const errors=[];const capture=openOriginalRecognition({Recognition,onText:()=>assert.fail(),onError:e=>errors.push(e.message)});const r=latest();r.onerror({error:'network'});assert.deepEqual(errors,['Speech recognition: network']);assert.equal(r.aborted,true);capture.stop();});
++test('X stop and typed pause discard late native events',async()=>{const capture=openOriginalRecognition({Recognition,retryMs:10,onText:()=>assert.fail('late result'),onError:e=>assert.fail(e.message)});const r=latest(),late=r.onresult;capture.pause();late({results:[[{transcript:'late'}]]});capture.stop();await wait(25);assert.equal(latest(),r);});
++test('UI records actual audio and shows transcribed text before processing ERP intent',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8');assert.match(ui,/const instance=openRecordedRecognition/);assert.match(ui,/onAudio:audio=>.*void run\(\{audio/);assert.match(ui,/setHeard\(q\);setPhase\('Thinking'\)/);assert.match(ui,/onReady:.*setMic\(true\);setPhase\('Listening'\)/);});
+diff --git a/tests/erp-assistant-fr41.test.js b/tests/erp-assistant-fr41.test.js
+new file mode 100644
+index 0000000..3303a64
+--- /dev/null
++++ b/tests/erp-assistant-fr41.test.js
+@@ -0,0 +1,16 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {openRecordedRecognition} from '../src/erp-assistant-voice.js';
++const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
++function setup({samples=[.0002,-.0002,.0003],pending=false}={}){
++ let stopped=0,closed=0,resolvePermission;const instances=[];
++ const track={enabled:true,stop(){stopped++;}},stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
++ class Recorder {static isTypeSupported(t){return t.startsWith('audio/webm');}constructor(s,options){assert.equal(s,stream);assert.equal(options.mimeType,'audio/webm;codecs=opus');this.state='inactive';this.mimeType=options.mimeType;instances.push(this);}start(){this.state='recording';this.onstart?.();}stop(){this.state='inactive';this.ondataavailable?.({data:new Blob(['encoded recording'])});this.onstop?.();}}
++ class AudioContextClass {state='running';resume(){return Promise.resolve();}close(){closed++;this.state='closed';return Promise.resolve();}async decodeAudioData(){return {length:samples.length,numberOfChannels:2,sampleRate:16000,getChannelData:i=>Float32Array.from(i===0?samples:samples.map(v=>-v))};}}
++ const mediaDevices={getUserMedia:()=>pending?new Promise(resolve=>{resolvePermission=resolve;}):Promise.resolve(stream)};
++ return {deps:{Recorder,AudioContextClass,mediaDevices,windowMs:15,retryMs:5},track,instances,get stopped(){return stopped;},get closed(){return closed;},resolve:()=>resolvePermission(stream)};
++}
++test('quiet recorded audio reaches WAV transcription path without native recognition or amplitude threshold',async()=>{const env=setup();let ready=0,busy=false;let resolve;const delivered=new Promise(r=>{resolve=r;});const handle=openRecordedRecognition({...env.deps,isBusy:()=>busy,onReady:()=>ready++,onAudio:a=>{busy=true;resolve(a);},onError:e=>assert.fail(e.message)});try{const wav=Buffer.from(await delivered,'base64');assert.equal(wav.toString('ascii',0,4),'RIFF');assert.equal(wav.readUInt32LE(40),6);assert.notEqual(wav.readInt16LE(44),0);assert.equal(ready,1);assert.equal(env.track.enabled,false);await wait(25);assert.equal(env.instances.length,1);busy=false;await wait(9);assert.equal(env.instances.length,2);}finally{handle.stop();}assert.equal(env.stopped,1);assert.equal(env.closed,1);});
++test('X during microphone permission discards late stream and releases resources',async()=>{const env=setup({pending:true});const handle=openRecordedRecognition({...env.deps,onAudio:()=>assert.fail(),onError:()=>assert.fail()});handle.stop();env.resolve();await wait(5);assert.equal(env.stopped,1);assert.equal(env.closed,1);assert.equal(env.instances.length,0);});
++test('digital silence produces explicit diagnostic and stops rather than uploading repeatedly',async()=>{const env=setup({samples:[0,0,0]});let resolve;const failure=new Promise(r=>{resolve=r;});const handle=openRecordedRecognition({...env.deps,onAudio:()=>assert.fail(),onError:resolve});try{assert.match((await failure).message,/digital silence/);assert.equal(env.stopped,1);assert.equal(env.closed,1);}finally{handle.stop();}});
++test('stop during active recording prevents late upload',async()=>{const env=setup();const handle=openRecordedRecognition({...env.deps,onAudio:()=>assert.fail('late upload'),onError:()=>assert.fail()});await wait(3);assert.equal(env.instances.length,1);handle.stop();await wait(25);assert.equal(env.stopped,1);assert.equal(env.instances[0].onstop,null);});

@@ -1,0 +1,108 @@
+diff --git a/src/erp-assistant-voice.js b/src/erp-assistant-voice.js
+index 405617c..7f02414 100644
+--- a/src/erp-assistant-voice.js
++++ b/src/erp-assistant-voice.js
+@@ -23,16 +23,29 @@ export function createSpeechSegmenter(dt,{onSpeech,onUtterance,isSpeaking=()=>fa
+   if(silent>=.95||duration>=17){const captured=chunks,valid=voiced>=.12;chunks=[];pre=[];active=false;voiced=0;silent=0;duration=0;quiet=0;if(valid)onUtterance(captured);}
+  };
+ }
+-export async function openVoiceCapture({onSpeech,onUtterance,onError,isSpeaking=()=>false}){
++// Worklet runs on the audio render thread, delivering 20 ms frames independently
++// of UI rendering. The legacy node is used only if worklet setup is unavailable.
++const workletSource = `class ErpMicProcessor extends AudioWorkletProcessor {
++ constructor(){super();this.frame=new Float32Array(Math.round(sampleRate*.02));this.offset=0;}
++ process(inputs){const input=inputs[0]?.[0];if(input)for(const value of input){this.frame[this.offset++]=value;if(this.offset===this.frame.length){this.port.postMessage(this.frame,[this.frame.buffer]);this.frame=new Float32Array(Math.round(sampleRate*.02));this.offset=0;}}return true;}
++}registerProcessor('erp-mic-capture',ErpMicProcessor);`;
++export async function openVoiceCapture({onSpeech,onUtterance,onError,onLevel=()=>{},isSpeaking=()=>false}){
+  const AC=globalThis.AudioContext||globalThis.webkitAudioContext;
+  if(!navigator.mediaDevices?.getUserMedia||!AC)throw Error('Microphone capture requires localhost or HTTPS and a supported browser.');
+- const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+- let ctx,source,processor,gain,closed=false;const stop=()=>{if(closed)return;closed=true;try{processor?.disconnect();source?.disconnect();gain?.disconnect();}catch{/* already disconnected */}stream.getTracks().forEach(t=>t.stop());if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});};
++ let stream,ctx,source,processor,gain,timer,closed=false,objectUrl,lastFrame=0,lastLevel=0;
++ const stop=()=>{if(closed)return;closed=true;clearInterval(timer);if(objectUrl)URL.revokeObjectURL(objectUrl);try{if(processor?.port)processor.port.onmessage=null;else if(processor)processor.onaudioprocess=null;processor?.disconnect();source?.disconnect();gain?.disconnect();}catch{/* already disconnected */}stream?.getTracks().forEach(t=>t.stop());if(ctx&&ctx.state!=='closed')ctx.close().catch(()=>{});};
+  try{
+-  ctx=new AC();await ctx.resume();if(ctx.state!=='running')throw Error('Microphone audio is suspended. Click the robot again and allow microphone access.');source=ctx.createMediaStreamSource(stream);processor=ctx.createScriptProcessor(4096,1,1);gain=ctx.createGain();gain.gain.value=0;source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);
+-  const segment=createSpeechSegmenter(4096/ctx.sampleRate,{onSpeech,isSpeaking,onUtterance:chunks=>{try{onUtterance(wavBase64(chunks,ctx.sampleRate));}catch(e){onError(e);}}});
+-  processor.onaudioprocess=e=>{if(!closed)segment(new Float32Array(e.inputBuffer.getChannelData(0)));};
+-  ctx.onstatechange=()=>{if(!closed&&ctx.state==='suspended'){ctx.resume().catch(()=>{if(!closed)onError(Error('Microphone audio was suspended. Restart the assistant.'));});}};
++  // Start the context while the robot click still grants user activation.
++  ctx=new AC();const resumed=ctx.resume();resumed.catch(()=>{});
++  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
++  await resumed;if(ctx.state!=='running')await ctx.resume();if(ctx.state!=='running')throw Error('Microphone audio is suspended. Click the robot again and allow microphone access.');
++  source=ctx.createMediaStreamSource(stream);gain=ctx.createGain();gain.gain.value=0;
++  const makeReceiver=dt=>{const segment=createSpeechSegmenter(dt,{onSpeech,isSpeaking,onUtterance:chunks=>{try{onUtterance(wavBase64(chunks,ctx.sampleRate));}catch(e){onError(e);}}});return frame=>{if(closed||!frame.length)return;lastFrame=Date.now();if(lastFrame-lastLevel>=100){lastLevel=lastFrame;let sum=0;for(const v of frame)sum+=v*v;onLevel(Math.sqrt(sum/frame.length));}segment(frame);};};
++  if(ctx.audioWorklet&&globalThis.AudioWorkletNode){try{objectUrl=URL.createObjectURL(new Blob([workletSource],{type:'application/javascript'}));await ctx.audioWorklet.addModule(objectUrl);processor=new AudioWorkletNode(ctx,'erp-mic-capture',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});const receive=makeReceiver(Math.round(ctx.sampleRate*.02)/ctx.sampleRate);processor.port.onmessage=e=>receive(e.data);processor.onprocessorerror=()=>{if(!closed){stop();onError(Error('Microphone audio processor stopped. Restart the assistant.'));}};}catch{processor?.disconnect();processor=null;}finally{if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}}}
++  if(!processor){processor=ctx.createScriptProcessor(1024,1,1);const receive=makeReceiver(1024/ctx.sampleRate);processor.onaudioprocess=e=>receive(new Float32Array(e.inputBuffer.getChannelData(0)));}
++  source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);lastFrame=Date.now();
++  timer=setInterval(()=>{if(!closed&&Date.now()-lastFrame>5000){stop();onError(Error('Microphone is connected but no audio frames are arriving. Check Windows microphone access and the selected input device, then restart the assistant.'));}},1000);
++  ctx.onstatechange=()=>{if(!closed&&ctx.state==='suspended'){ctx.resume().catch(()=>{if(!closed){stop();onError(Error('Microphone audio was suspended. Restart the assistant.'));}});}};
+   for(const track of stream.getTracks())track.onended=()=>{if(!closed){stop();onError(Error('Microphone disconnected.'));}};
+   return {stop};
+  }catch(e){stop();throw e;}
+diff --git a/src/erp-assistant.css b/src/erp-assistant.css
+index fa146af..608b124 100644
+--- a/src/erp-assistant.css
++++ b/src/erp-assistant.css
+@@ -5,3 +5,5 @@
+ .fr36-assistant{width:min(330px,calc(100vw - 28px));gap:9px}.fr36-notice{width:100%;max-height:45dvh;overflow:auto;background:#fff;border:1px solid #dbe7ef;border-radius:14px;box-shadow:0 12px 36px #112e4d24;font-size:13px}.fr36-notice header{display:flex;justify-content:space-between;align-items:center;padding:9px 12px;background:#f6fafc;position:sticky;top:0;z-index:1}.fr36-status{display:flex;align-items:center;gap:9px;font-weight:650;color:#24445f}.fr36-notice .fr36-close{padding:2px 8px;font-size:20px;line-height:1.1;border:0;background:transparent}.fr36-notice .ai-heard,.fr36-notice .ai-answer{padding:9px 12px;margin:8px}.fr36-notice form{display:flex;gap:6px;padding:10px}.fr36-notice input{flex:1;min-width:0;border:1px solid #bdcddd;border-radius:8px;padding:9px;font:inherit}.fr36-notice form button{background:#17365d;color:white}.fr36-assistant .fr36-robot{position:relative;display:grid;place-items:center;width:72px;height:72px;padding:6px;border-radius:26px;background:linear-gradient(145deg,#254f79,#112b49);box-shadow:0 6px 22px #17365d55;border:1px solid #5d91b6;transition:transform .2s;animation:fr36-float 4s ease-in-out infinite}.fr36-robot svg{width:56px;height:56px}.fr36-robot:hover{transform:scale(1.06)}.fr36-robot.is-listening{box-shadow:0 0 0 4px #21bf8250,0 7px 25px #17365d55;animation:fr36-pulse 2s ease-in-out infinite}.fr36-robot-dot{position:absolute;right:3px;top:3px;background:#29dc83;border:2px solid #fff;border-radius:50%;width:13px;height:13px}.bot-eyes{animation:fr36-blink 5s infinite;transform-origin:32px 33px}@keyframes fr36-float{50%{translate:0 -4px}}@keyframes fr36-blink{0%,45%,49%,100%{transform:scaleY(1)}47%{transform:scaleY(.15)}}@keyframes fr36-pulse{50%{box-shadow:0 0 0 8px #21bf8224,0 7px 25px #17365d55}}@media(prefers-reduced-motion:reduce){.fr36-assistant .fr36-robot,.bot-eyes{animation:none!important}}
+ /* FR37: the robot is a single start/stop toggle; the X replaces its old dot. */
+ .fr37-robot-stop{position:absolute;right:-4px;top:-4px;width:25px;height:25px;display:grid;place-items:center;background:#fff;color:#17365d;border:1px solid #b9cddd;border-radius:50%;font-size:21px;line-height:1;box-shadow:0 2px 6px #16324d40;font-weight:700}.fr36-notice .ai-heard{background:#edf6ff;border-left-color:#2672ad}.fr36-notice .ai-heard p{font-size:14px;font-weight:550;margin-bottom:2px}
++
++.fr38-mic-level{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;color:#52677a;font-size:11px}.fr38-mic-level meter{width:76px;height:8px;accent-color:#16a34a}
+diff --git a/src/erp-assistant.jsx b/src/erp-assistant.jsx
+index 16097af..31cfaa2 100644
+--- a/src/erp-assistant.jsx
++++ b/src/erp-assistant.jsx
+@@ -16,11 +16,11 @@ export function AssistantHistory({token}){
+  return <main className="content page-shell ai-history"><div className="ai-title"><div><h1>AI Assistant History</h1><p>Your account only · compressed conversations · IST</p></div><div className="ai-history-actions"><button disabled={busy} onClick={()=>load()}>Refresh</button><button className="ai-danger" disabled={busy||!items.length&&!more} onClick={()=>setConfirm('all')}>Delete All</button></div></div>{confirm==='all'&&<div className="ai-history-confirm" role="alert"><strong>Delete all your assistant conversations?</strong><p>This permanently deletes your own history, including entries not loaded on this page. Other logins and ERP records are not affected.</p><button className="ai-danger" disabled={busy} onClick={()=>remove('all')}>Confirm Delete All</button> <button disabled={busy} onClick={()=>setConfirm('')}>Cancel</button></div>}{error&&<p role="alert" className="ai-error">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Loading…</p>}{!busy&&!items.length&&<p>No conversations saved.</p>}{items.map(r=><article key={r.id}><div className="ai-history-meta"><small>{stamp(r.created_at)} IST</small><small>{r.entry.language||'en-IN'} · {r.entry.source||'text'} · {r.entry.status||'completed'}</small></div><h3>{r.entry.question}</h3><p>{r.entry.spoken||r.entry.answer}</p>{r.entry.spoken&&r.entry.spoken!==r.entry.answer&&<details><summary>Original response</summary><p>{r.entry.answer}</p></details>}{r.entry.action&&<small>Action: {r.entry.action}{r.entry.page?' · '+r.entry.page:''}</small>}{r.entry.session&&<small> · Session: {r.entry.session.slice(0,8)}</small>}{Array.isArray(r.entry.rows)&&r.entry.rows.length>0&&<details><summary>Record references ({r.entry.rows.length})</summary>{r.entry.rows.map((x,i)=><p key={i}>{x.reference||x.number} · {x.party||x.title||x.status||''}</p>)}</details>}{r.entry.draft&&<details><summary>Prepared draft instructions</summary><pre>{JSON.stringify(r.entry.draft,null,2)}</pre></details>}{confirm===r.id?<div><button className="ai-danger" disabled={busy} onClick={()=>remove(r.id)}>Confirm delete</button> <button onClick={()=>setConfirm('')}>Cancel</button></div>:<button disabled={busy} onClick={()=>setConfirm(r.id)}>Delete</button>}</article>)}{more&&<button disabled={busy} onClick={()=>load(before)}>Load older conversations</button>}</main>;
+ }
+ export function ErpAssistant(props){
+- const [visible,setVisible]=useState(false),[mic,setMic]=useState(false),[phase,setPhase]=useState('Ready'),[question,setQuestion]=useState(''),[heard,setHeard]=useState(''),[result,setResult]=useState(null),[error,setError]=useState(''),[lang,setLang]=useState('en-IN'),[typing,setTyping]=useState(false);
++ const [visible,setVisible]=useState(false),[mic,setMic]=useState(false),[phase,setPhase]=useState('Ready'),[question,setQuestion]=useState(''),[heard,setHeard]=useState(''),[result,setResult]=useState(null),[error,setError]=useState(''),[lang,setLang]=useState('en-IN'),[typing,setTyping]=useState(false),[level,setLevel]=useState(null);
+  const latest=useRef(props),alive=useRef(true),seq=useRef(0),capture=useRef(null),opening=useRef(false),micEpoch=useRef(0),speaking=useRef(false),session=useRef(crypto.randomUUID()),previous=useRef(''),prevQuestion=useRef(''),voiceRef=useRef(true),handlers=useRef({}),pendingDraft=useRef(null),micEnabled=useRef(false),utteranceId=useRef(0),playEpoch=useRef(0),cloudAudio=useRef(null),playTimer=useRef(null),speechUtterance=useRef(null),playContext=useRef(null);
+  latest.current=props;
+  function interrupt(){clearTimeout(playTimer.current);speechUtterance.current=null;playEpoch.current++;speaking.current=false;globalThis.speechSynthesis?.cancel();if(cloudAudio.current){cloudAudio.current.player.pause();if(cloudAudio.current.url)URL.revokeObjectURL(cloudAudio.current.url);cloudAudio.current=null;}}
+- function stopMic(cancel=true){micEpoch.current++;micEnabled.current=false;capture.current?.stop();capture.current=null;setMic(false);if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
++ function stopMic(cancel=true){micEpoch.current++;micEnabled.current=false;capture.current?.stop();capture.current=null;setMic(false);setLevel(null);if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
+  useEffect(()=>{alive.current=true;const hide=()=>{if(document.visibilityState!=='visible')stopMic();};document.addEventListener('visibilitychange',hide);return()=>{alive.current=false;seq.current++;micEpoch.current++;capture.current?.stop();capture.current=null;interrupt();playContext.current?.close().catch(()=>{});playContext.current=null;document.removeEventListener('visibilitychange',hide);};},[]);
+  const current=id=>alive.current&&seq.current===id;
+  function speak(text,locale,id=seq.current){
+@@ -47,7 +47,7 @@ export function ErpAssistant(props){
+  async function persist(entry,token){try{await save(token,crypto.randomUUID(),entry);}catch(e){if(alive.current)setError('History not saved: '+e.message);}}
+  async function run({text='',audio='',source='text',id=++seq.current}){
+   if(!alive.current)return;const api=latest.current,token=api.token,conversation=session.current;const initialWorkspace=assistantWorkspaceContext(api.currentPage);const workspace=initialWorkspace?{document:initialWorkspace.document,editing:initialWorkspace.editing,fields:initialWorkspace.fields,visibleRows:initialWorkspace.visibleRows.map(r=>({row:r.row})),sections:initialWorkspace.sections}:null;let q=String(text).trim().slice(0,2000),locale=scriptLocale(q),plan,res,started=new Date().toISOString();if(!q&&!audio)return;
+-  if(current(id)){setVisible(true);setError('');setResult(null);setHeard(q||'Recognizing your speech…');setPhase(audio?'Understanding speech':'Thinking');pendingDraft.current=null;}
++  if(current(id)){setVisible(true);setError('');setResult(null);setHeard(q||'Recognizing your speech…');setPhase(audio?'Transcribing speech…':'Thinking');pendingDraft.current=null;}
+   try{
+    const local=q&&locale==='en-IN'&&!/\b(pannu|pannunga|evlo|evvalavu|enna|inniku|innaiku|inikki|kitna|kitne|dikhao|karo|kannada|tamil|hindi|telugu|malayalam)\b/i.test(q)&&(parseControl(q)||localConversation(q,api.pages)||(/\b(details|status)\s+(of|for)\b/i.test(q)&&q.match(/\b[A-Z][A-Z0-9-]*\/\d{2,4}\/[A-Z0-9-]+\b/i)?{action:'detail',term:q.match(/\b[A-Z][A-Z0-9-]*\/\d{2,4}\/[A-Z0-9-]+\b/i)[0]}:localPlan(q,api.pages,previous.current)));
+    plan=local||null;
+@@ -84,11 +84,12 @@ export function ErpAssistant(props){
+   }
+  }
+  handlers.current={onSpeech:()=>{if(!alive.current||!micEnabled.current)return;seq.current++;interrupt();utteranceId.current=seq.current;pendingDraft.current=null;setResult(null);setHeard('Capturing your speech…');setError('');setPhase('Listening to you');},onUtterance:audio=>{if(alive.current&&micEnabled.current&&utteranceId.current===seq.current)run({audio,source:'voice',id:utteranceId.current});},onError:e=>{if(alive.current){stopMic();setError(e.message);}}};
+- async function startMic(){if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* capture still has its own error handling */}setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');interrupt();seq.current++;pendingDraft.current=null;if(capture.current){setPhase('Listening');return;}if(opening.current)return;opening.current=true;const epoch=++micEpoch.current;setPhase('Requesting microphone');try{const instance=await openVoiceCapture({onSpeech:()=>handlers.current.onSpeech(),onUtterance:a=>handlers.current.onUtterance(a),onError:e=>handlers.current.onError(e),isSpeaking:()=>speaking.current});if(!alive.current||epoch!==micEpoch.current){instance.stop();return;}capture.current=instance;micEnabled.current=true;setMic(true);setPhase('Listening');}catch(e){if(alive.current&&epoch===micEpoch.current){setError(e.message||'Microphone permission denied.');setPhase('Ready');}}finally{opening.current=false;}}
++ async function startMic(){if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* capture still has its own error handling */}setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');interrupt();seq.current++;pendingDraft.current=null;if(capture.current){setPhase('Listening');return;}if(opening.current)return;opening.current=true;const epoch=++micEpoch.current;setPhase('Requesting microphone');try{const instance=await openVoiceCapture({onSpeech:()=>handlers.current.onSpeech(),onUtterance:a=>handlers.current.onUtterance(a),onError:e=>handlers.current.onError(e),onLevel:value=>{if(alive.current&&epoch===micEpoch.current)setLevel(value);},isSpeaking:()=>speaking.current});if(!alive.current||epoch!==micEpoch.current){instance.stop();return;}capture.current=instance;micEnabled.current=true;setMic(true);setPhase('Listening');}catch(e){if(alive.current&&epoch===micEpoch.current){setError(e.message||'Microphone permission denied.');setPhase('Ready');}}finally{opening.current=false;}}
+  function submit(e){e.preventDefault();const q=question.trim();if(!q)return;setQuestion('');interrupt();run({text:q,source:'text'});}
+  return <div className="erp-ai-widget fr35-voice-first fr36-assistant">
+   {visible&&<section className="fr36-notice" aria-label="DFAB AI Assistant">
+    <header><div className="fr36-status" role="status"><i className={mic?'ai-dot active':'ai-dot'}/><span>{phase}{mic?` · ${lang}`:""}</span></div><button className="fr36-close" aria-label="Stop conversation" onClick={()=>{stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');}}>×</button></header>
++   {mic&&<div className="fr38-mic-level" role="status"><span>{level===null?'Waiting for microphone audio…':level<.001?'Microphone input very low':'Microphone input'}</span><meter min={0} max={1} value={Math.min(1,(level||0)*15)} aria-label="Microphone input level"/></div>}
+    {heard&&<div className="ai-heard" aria-live="polite"><small>You said</small><p>{heard}</p></div>}
+    {result&&<div className="ai-answer" aria-live="polite"><small>Assistant</small><p>{result.spoken||result.text}</p></div>}
+    {error&&<p className="ai-error" role="alert">{error}</p>}
+diff --git a/tests/erp-assistant-fr38.test.js b/tests/erp-assistant-fr38.test.js
+new file mode 100644
+index 0000000..4e95f13
+--- /dev/null
++++ b/tests/erp-assistant-fr38.test.js
+@@ -0,0 +1,10 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {openVoiceCapture} from '../src/erp-assistant-voice.js';
++test('legacy fallback receives short frames, reports input and releases microphone',async()=>{
++ const oldAC=globalThis.AudioContext,oldNav=Object.getOwnPropertyDescriptor(globalThis,'navigator');let processor,stopped=0,levels=[],utterances=0,starts=0;
++ const node=()=>({connect(){},disconnect(){}});
++ const track={stop(){stopped++;}};
++ class AC{state='running';sampleRate=48000;destination={};resume(){return Promise.resolve();}close(){this.state='closed';return Promise.resolve();}createMediaStreamSource(){return node();}createGain(){return {...node(),gain:{value:1}};}createScriptProcessor(n){assert.equal(n,1024);processor=node();return processor;}}
++ try{globalThis.AudioContext=AC;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[track]})}}});const capture=await openVoiceCapture({onSpeech:()=>starts++,onUtterance:()=>utterances++,onError:e=>assert.fail(e.message),onLevel:v=>levels.push(v)});const feed=v=>processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(1024).fill(v)}});for(let i=0;i<25;i++)feed(.03);for(let i=0;i<60;i++)feed(.0001);assert.equal(starts,1);assert.equal(utterances,1);assert.ok(levels[0]>.02);capture.stop();capture.stop();assert.equal(stopped,1);assert.equal(processor.onaudioprocess,null);}finally{globalThis.AudioContext=oldAC;if(oldNav)Object.defineProperty(globalThis,'navigator',oldNav);else delete globalThis.navigator;}
++});

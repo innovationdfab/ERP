@@ -49,10 +49,12 @@ import { InvoiceProducts, InvoiceCharges, InvoiceExpenses } from './invoice-line
 import { imantraTransactions, imantraForwardStatuses, imantraReportDefinitions, imantraReportRows, validateImantraDocument, imantraReferenceSource, imantraForwardPrefill } from './imantra-integration.js';
 import {ProcessWorkspace,ProcessHub,ProcessPayments} from './process-workspace.jsx';
 import {ProcessPrintPage} from './process-print.jsx';
-import {schemas as processSchemas} from './process-schema.js';
-import {processDocuments,requestProcessOpen} from './process-store.js';
+import {schemas as processSchemas,newLine,optionsFor,inputType} from './process-schema.js';
+import {processDocuments,requestProcessOpen,requestAssistantDraft,freshDocument} from './process-store.js';
 import {documentAmounts} from './process-rules.js';
-import {resolveLineHsn} from './process-fetch.js';
+import {resolveLineHsn,selectProductLine} from './process-fetch.js';
+import {partyMasterOptions} from './party-master.js';
+import {prepareAssistantDraft,assistantDraftFieldAllowed} from './erp-assistant-draft.js';
 import './process-workspace.css';
 import {isRangedStockReport,postedStockMovements,stockBalances,stockMovementSources,stockReportRows,validateStockChange} from './imantra-stock.js';
 import {configuredSourceValue} from './admin-lineage.js';
@@ -68,6 +70,9 @@ import {usePendingInbox,PendingTaskButton,PendingTaskDrawer} from './pending-tas
 import {pendingTaskKey} from './pending-task-model.js';
 import {NotificationCentre} from './notification-centre.jsx';
 import {EnquiryMailPage} from './enquiry-mail.jsx';
+import {ErpAssistant,AssistantHistory} from './erp-assistant.jsx';
+import {HISTORY_PAGE,dateBounds} from './erp-assistant-model.js';
+import {pendingAssignments} from './pending-task-model.js';
 import {VendorFollowupPage} from './vendor-followup.jsx';
 import {FOLLOWUP_PAGE,canFollowup} from './vendor-followup-model.js';
 import {canReviewEnquiryMail,ENQUIRY_MAIL_PAGE} from './enquiry-mail-model.js';
@@ -259,7 +264,7 @@ const menuTree = [
     { label:'Quality Reports', icon:FileText, children:[['Pending Jobwork Inward for Quality',FileText]] },
     { label:'i-MANTRA Control Reports', icon:BarChart3, children:Object.keys(imantraReportDefinitions).map(name=>[name,FileText]) }
   ]},
-  { label:'Features', icon:Zap, children:[['Enquiry Mail',Mail],['Follow-up',Mail]] },
+  { label:'Features', icon:Zap, children:[['Enquiry Mail',Mail],['Follow-up',Mail],[HISTORY_PAGE,Sparkles]] },
   { label:'ERP Extensions', icon:Sparkles, children:Object.keys(extensionPages).map(name=>[name,BarChart3]) },
   { label:'System', icon:Settings, children:[
     ['User Roles',CreditCard],
@@ -454,6 +459,7 @@ function App(){
   const [sidebarOpen,setSidebarOpen]=useState(()=>window.innerWidth>820);
   const [activePage,setActivePage]=useState(()=>{const path=decodeURIComponent(window.location.pathname);const admin={'/admin/logins':'Admin Control','/admin/departments':'Admin Control','/admin/roles':'Admin Control','/admin/document-flows':'Admin Control','/admin/oversight':'Admin Control'};return resolvePage(admin[path]||((path.startsWith('/module/')&&path.slice(8))||'Home'))});
   const [navigationReference,setNavigationReference]=useState('');
+  const [assistantFilters,setAssistantFilters]=useState(null);
   useEffect(()=>{const media=window.matchMedia('(max-width:820px)');const changed=e=>setSidebarOpen(!e.matches);media.addEventListener('change',changed);return()=>media.removeEventListener('change',changed)},[]);
   const [profileOpen,setProfileOpen]=useState(false);
   const [commandOpen,setCommandOpen]=useState(false);
@@ -599,9 +605,9 @@ function App(){
     if(prev[key]){const parts=key.split('/');parts.pop();return menuStateForPath(parts.join('/'));}
     return menuStateForPath(key);
   });
-  const canVisitPage=page=>resolvePage(page)===FOLLOWUP_PAGE?canFollowup(adminAccess):resolvePage(page)===ENQUIRY_MAIL_PAGE?canReviewEnquiryMail(adminAccess):resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
+  const canVisitPage=page=>resolvePage(page)===HISTORY_PAGE?Boolean(adminAccess?.enabled):resolvePage(page)===FOLLOWUP_PAGE?canFollowup(adminAccess):resolvePage(page)===ENQUIRY_MAIL_PAGE?canReviewEnquiryMail(adminAccess):resolvePage(page)==='Admin Control'?true:['Users','User Roles','Role Permissions'].includes(resolvePage(page))?Boolean(adminAccess?.is_admin):canAdminAccess(adminAccess,resolvePage(page),'view');
   const canShowNode=raw=>{const n=normalizeNode(raw);return Array.isArray(n.children)?n.children.some(canShowNode):canVisitPage(n.page||n.label);};
-  const goToPage=(page,menuPath=null,reference='')=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setActivePage(p);if(!window.location.pathname.startsWith('/print/'))window.history.pushState({page:p},'',p==='Admin Control'?'/admin':`/module/${encodeURIComponent(p)}`);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setPendingTaskOpen(false);setToast(`${p} opened`)}};
+  const goToPage=(page,menuPath=null,reference='',assistantFilter=null)=>{if(page){const p=resolvePage(page);if(!canVisitPage(p)){setToast('Your role does not have access to this ERP module.');return;}const selectedPath=menuPath!==null?menuPath:(findMenuParentPath(p)||'');setOpenMenus(menuStateForPath(selectedPath));setNavigationReference(reference);setAssistantFilters(assistantFilter);setActivePage(p);if(!window.location.pathname.startsWith('/print/'))window.history.pushState({page:p},'',p==='Admin Control'?'/admin':`/module/${encodeURIComponent(p)}`);if(window.innerWidth<=820)setSidebarOpen(false);setProfileOpen(false);setCommandOpen(false);setNotifyOpen(false);setPendingTaskOpen(false);setToast(`${p} opened`)}};
   const login=async e=>{
     e.preventDefault();
     if(!loginValues.userId.trim()||!loginValues.password){setLoginError('Enter your employee email and password to continue.');return;}
@@ -739,11 +745,12 @@ function App(){
     </header>
     <div className="workspace">
       <aside className={`sidebar premium-sidebar ${sidebarOpen?'':'collapsed'}`}><div className="side-scroll"><div className="side-content"><div className="side-title">WORKSPACE</div><label className="sidebar-filter-label">Find module<input aria-label="Filter sidebar modules" type="search" value={sidebarQuery} onChange={event=>setSidebarQuery(event.target.value)} placeholder="Search modules and reports"/></label>{menuTree.filter(canShowNode).filter(n=>!sidebarQuery.trim()||matchesSearch(n,sidebarQuery)).map(n=><NavNode key={n.label} node={n} path="" depth={0} openMenus={openMenus} toggleMenu={toggleMenu} activePage={activePage} goToPage={goToPage} canShowNode={canShowNode} searchQuery={sidebarQuery}/>)}</div></div><div className="sidebar-status-panel"><span className="sidebar-status-dot"/><div><b>Cloud workspace</b><small>Supabase connected</small></div></div><div className="company-card premium-company-card"><div><span>Company : <b>DFAB</b></span><span>Fin Year : <b>2026-2027</b></span><span>User : <b>{loginValues.userId.toUpperCase()||'KABILG'}</b></span></div><button className="sidebar-logout-btn" type="button" onClick={logout} title="Logout"><LogOut size={14}/></button></div></aside>
-      <div className="page-transition-shell" key={`${activePage}:${taskNavigationKey}`}>{canVisitPage(activePage)?renderPage(activePage,{goToPage,filter,setFilter,filteredGroups,selected,setSelected,adminAccess,workflowOverrides,refreshActiveWorkflow,navigationReference}):<main className="content page-shell"><h1>Access restricted</h1><p>Your assigned ERP role cannot open this module. Contact an administrator to request access.</p><button className="action-pill blue" onClick={()=>goToPage('Home')}>Go to Home</button></main>}</div>
+      <div className="page-transition-shell" key={`${activePage}:${taskNavigationKey}`}>{canVisitPage(activePage)?renderPage(activePage,{goToPage,filter,setFilter,filteredGroups,selected,setSelected,adminAccess,workflowOverrides,refreshActiveWorkflow,navigationReference,assistantFilters}):<main className="content page-shell"><h1>Access restricted</h1><p>Your assigned ERP role cannot open this module. Contact an administrator to request access.</p><button className="action-pill blue" onClick={()=>goToPage('Home')}>Go to Home</button></main>}</div>
     </div>
     {pendingTaskOpen&&<PendingTaskDrawer inbox={pendingInbox} onClose={()=>setPendingTaskOpen(false)} onOpen={openPendingTask} opening={pendingTaskOpening} openError={pendingTaskError}/>}
     {notifyOpen&&<NotificationCentre inbox={pendingInbox} approvals={notifications} onClose={()=>setNotifyOpen(false)} onOpen={openNoticeDocument} onOpenApproval={notice=>openFoundRecord({type:'Documents',page:notice.page,reference:notice.reference})} onControlTower={()=>goToPage('Pending Approvals')}/>}
     {commandOpen&&<div className="command-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setCommandOpen(false)}}><section className="command-palette"><div className="command-input-row"><Search size={19}/><input autoFocus value={commandQuery} onChange={e=>setCommandQuery(e.target.value)} placeholder="Search pages, transactions and masters..."/><kbd>ESC</kbd></div><div className="command-meta"><span><Sparkles size={13}/> Quick navigation</span><span>{visibleCommands.length+foundRecords.length} results</span></div><div className="command-results">{!visibleCommands.length&&!foundRecords.length&&<p className="empty-cell">No matching documents, parties, products or modules.</p>}{foundRecords.length>0&&<div className="command-meta">DOCUMENTS · PARTIES · PRODUCTS</div>}{foundRecords.map(record=><button key={`${record.type}-${record.page}-${record.reference}`} onClick={()=>openFoundRecord(record)}><span className="command-icon"><Search size={17}/></span><span className="command-text"><b>{record.title}</b><small>{record.type} · {record.page}</small></span><ArrowUpRight size={15}/></button>)}{visibleCommands.map(([name,desc,Icon])=><button key={name} onClick={()=>goToPage(name)}><span className="command-icon"><Icon size={17}/></span><span className="command-text"><b>{name}</b><small>{desc}</small></span><ArrowUpRight size={15}/></button>)}</div><div className="command-help"><span><Keyboard size={14}/> Ctrl/⌘ + K to open</span><span>Enterprise command palette</span></div></section></div>}
+    {adminAccess?.enabled&&<ErpAssistant key={`${adminAccess.profile?.organization_id||''}:${adminAccess.user_id}`} token={assistantToken()} currentPage={activePage} canScreenAction={(page,action)=>canVisitPage(page)&&canAdminAccess(adminAccess,page,action)} openInbox={()=>{setPendingTaskError('');setNotifyOpen(false);setProfileOpen(false);setPendingTaskOpen(true);}} draftPages={Object.keys(processSchemas).filter(p=>canVisitPage(p)&&canAdminAccess(adminAccess,p,'create'))} draftSchemas={Object.fromEntries(Object.entries(processSchemas).filter(([p])=>canVisitPage(p)&&canAdminAccess(adminAccess,p,'create')).map(([p,s])=>[p,{party:s.party,fields:s.fields.filter(assistantDraftFieldAllowed)}]))} validateDraft={(page,input)=>assistantDraft(page,input,adminAccess)} openDraft={async(page,input,isCurrent)=>{if(!canVisitPage(page)||!canAdminAccess(adminAccess,page,'create'))throw Error('Access restricted.');if(!await confirm('Open the assistant-prepared draft for review? Unsaved changes on the current page may be lost.'))return false;if(!isCurrent())return false;const fresh=await loadMyAccess();if(!fresh?.enabled||fresh.user_id!==adminAccess.user_id||fresh.profile?.organization_id!==adminAccess.profile?.organization_id||!canAdminAccess(fresh,page,'create')||!canAdminAccess(fresh,page,'view'))throw Error('Your permissions changed. Sign in again.');if(!isCurrent())return false;const draft=assistantDraft(page,input,fresh);requestAssistantDraft(draft,fresh.user_id,fresh.profile?.organization_id);setTaskNavigationKey(n=>n+1);goToPage(page);return true;}} readDetail={(page,ref)=>assistantDetail(page,ref,adminAccess)} pages={[...new Set(commands.map(c=>c[0]))].filter(canVisitPage)} refresh={async()=>{const fresh=await loadMyAccess();if(!fresh?.enabled||fresh.user_id!==adminAccess.user_id||fresh.is_admin!==adminAccess.is_admin||fresh.profile?.organization_id!==adminAccess.profile?.organization_id||JSON.stringify(fresh.rights)!==JSON.stringify(adminAccess.rights))throw new Error('ERP permissions changed. Sign in again before using the assistant.');await refreshCloudStoreForTask();}} readRows={page=>{if(!canAdminAccess(adminAccess,page,'view'))throw new Error('Access restricted.');return assistantRows(page,adminAccess);}} supportsFilters={page=>Boolean(processSchemas[page])} search={term=>searchCloudRecords(term).filter(r=>canVisitPage(r.page)&&isVisibleSearchHit(r))} go={(page,reference,plan)=>{if(!canVisitPage(page))throw new Error('Access restricted.');if(reference){if(processSchemas[page]){requestProcessOpen(page,reference);setTaskNavigationKey(n=>n+1);}goToPage(page,null,reference);}else goToPage(page,null,'',plan&&processSchemas[page]?{...dateBounds(plan.date,todayISO()),status:plan.status,term:plan.term}:null);}} readTasks={async()=>{const data=await rpc('erp_pending_task_snapshot_fr28',{p_include_directory:false,p_revision:null,p_overdue:[]},{accessToken:assistantToken()});if(String(data?.user_id)!==String(adminAccess.user_id)||!Array.isArray(data.tasks))throw new Error('Could not verify live assigned tasks.');return pendingAssignments(data.tasks,workflowOverrides).filter(t=>canVisitPage(t.module)).map(t=>({page:t.module,reference:t.number,date:isoDate(t.assignment?.due),status:t.overdue?'Overdue':'Pending'}));}}/>}
     <OperationFeedback/>{toast&&<div className="erp-toast" role="status"><Check size={15}/>{toast}</div>}
     <InAppDialogHost/>
   </div>;
@@ -763,6 +770,7 @@ function renderPage(activePage,ctx){
   if(activePage==='Workflow Guide') return <ProcessHub configs={transactionConfigs} goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
   if(activePage==='Settings') return <WorkspaceSettings access={ctx.adminAccess}/>;
   if(activePage==='Change Password') return <LocalSecurityPage/>;
+  if(activePage===HISTORY_PAGE) return <AssistantHistory key={`${ctx.adminAccess?.profile?.organization_id||''}:${ctx.adminAccess?.user_id||''}`} token={assistantToken()}/>;
   if(activePage===FOLLOWUP_PAGE) return <VendorFollowupPage access={ctx.adminAccess} configs={transactionConfigs}/>;
   if(activePage===ENQUIRY_MAIL_PAGE) return <EnquiryMailPage access={ctx.adminAccess} goToPage={ctx.goToPage}/>;
   if(activePage==='Home') return <HomePage goToPage={ctx.goToPage} access={ctx.adminAccess}/>;
@@ -791,7 +799,7 @@ function renderPage(activePage,ctx){
   if(activePage==='Process Price List') return <PriceListPage mode="process" access={ctx.adminAccess}/>;
   if(activePage==='Vendor Price List') return <PriceListPage mode="vendor" access={ctx.adminAccess}/>;
   if(activePage==='Customer Price List') return <PriceListPage mode="customer" access={ctx.adminAccess}/>;
-  if(processSchemas[activePage])return <ProcessWorkspace key={activePage} title={activePage} configs={transactionConfigs} access={ctx.adminAccess} goToPage={ctx.goToPage} Suggest={DatabaseSuggestInput} navigationReference={ctx.navigationReference}/>;
+  if(processSchemas[activePage])return <ProcessWorkspace key={activePage} title={activePage} configs={transactionConfigs} access={ctx.adminAccess} goToPage={ctx.goToPage} Suggest={DatabaseSuggestInput} navigationReference={ctx.navigationReference} assistantFilters={ctx.assistantFilters}/>;
   if(['Customer Payments','Vendor Payments'].includes(activePage))return <ProcessPayments title={activePage} configs={transactionConfigs} access={ctx.adminAccess} goToPage={ctx.goToPage} Suggest={DatabaseSuggestInput}/>;
   if(activePage==='Database Backup') return <DatabaseBackupPage access={ctx.adminAccess}/>;
   if(liveReportConfigs[activePage]) return <LiveReportPage reportKey={activePage} access={ctx.adminAccess}/>;
@@ -1864,6 +1872,31 @@ function ActivityLogPage({access}){
   </main>;
 }
 
+function assistantToken(){try{return JSON.parse(localStorage.getItem('dfab-erp-supabase-session')||'{}').access_token||'';}catch{return '';}}
+function assistantDraft(page,input,access){
+ if(!access?.enabled||!canAdminAccess(access,page,'view')||!canAdminAccess(access,page,'create'))throw Error('Access restricted.');
+ const schema=processSchemas[page];if(!schema)throw Error('This page does not support draft entry.');
+ const products=arrayRows('dfab-erp-products-v3'), details=objectRows('dfab-erp-products-details-v1');
+ return prepareAssistantDraft({page,input,schema,fresh:freshDocument(page),parties:partyMasterOptions(schema.party),products,newLine,selectLine:(line,code)=>selectProductLine(line,code,products,details),optionsFor,inputType});
+}
+function assistantDetail(page,reference,access){
+ if(!access?.enabled||!canAdminAccess(access,page,'view'))throw Error('Access restricted.');
+ if(!processSchemas[page]){const row=assistantRows(page,access).find(r=>r.reference===reference);if(!row)throw Error('Record is unavailable.');return {page,text:[page,reference,row.party,row.date,row.status].filter(Boolean).join(' · ')};}
+ if(arrayRows('dfab-erp-archive-markers-v1').some(m=>m.module===page&&m.number===reference))throw Error('Archived record is unavailable.');
+ const d=processDocuments(page,coreConfigs).find(x=>x.number===reference);if(!d)throw Error('Record is unavailable.');
+ const safe=v=>String(v??'').slice(0,150);const fields=processSchemas[page].fields.filter(k=>typeof d.header?.[k]==='string'||typeof d.header?.[k]==='number').map(k=>`${k}: ${safe(d.header[k])}`).slice(0,12);
+ const lines=(d.lines||[]).slice(0,8).map(l=>`${safe(l.code||l.description)} — ${safe(l.quantity)} ${safe(l.uom)}${!d.legacy&&l.rate!==undefined?' at '+safe(l.rate):''}`);
+ const amount=!d.legacy&&typeof d.total==='number'?`Saved total: ${d.total.toLocaleString('en-IN')} ${safe(d.header?.['Currency Type']||'')}`:'';
+ return {page,text:[`${page} ${reference}.`,d.party&&`Party: ${safe(d.party)}`,d.date&&`Date: ${safe(d.date)}`,`Status: ${safe(d.status)}`,amount,...fields,...lines,(d.lines||[]).length>8?'Showing the first 8 lines.':''].filter(Boolean).join('\n').slice(0,3400)};
+}
+function assistantRows(page,access){
+ const masterKeys={'Products':'dfab-erp-products-v3','Customers':'dfab-erp-customers-v2','Vendors':'dfab-erp-vendors-v2','Prospects':'dfab-erp-prospects-v2','HSN Master':'dfab-erp-hsn-master','UOM':'dfab-erp-uoms','Types':'dfab-erp-product-types','Categories':'dfab-erp-product-categories','Production BOM':'dfab-erp-production-bom-v2','Route Card':'dfab-erp-route-card-v2'};
+ if(masterKeys[page])return arrayRows(masterKeys[page]).filter(Array.isArray).map(r=>({reference:String(r[0]||''),party:String(r[1]||''),date:page==='HSN Master'?isoDate(r[5]):'',status:String(['Products','Production BOM','Route Card'].includes(page)?r[page==='Products'?6:5]||'':['Vendors','Customers','Prospects'].includes(page)?r[8]||'':'')}));
+ if(page==='Pending Approvals')return pendingDocuments(access).filter(d=>!d.unresolved&&canAdminAccess(access,d.page,'view')).map(d=>({page:d.page,reference:d.reference,party:d.party,status:d.status,date:''}));
+ if(processSchemas[page]){const archived=new Set((arrayRows('dfab-erp-archive-markers-v1')||[]).filter(m=>m.module===page).map(m=>m.number));return processDocuments(page,coreConfigs).filter(d=>d.number&&!archived.has(d.number)).map(d=>({reference:d.number,party:d.party,date:isoDate(d.date),status:d.status,searchText:(d.lines||[]).map(l=>[l.code,l.description,l.drawing].filter(Boolean).join(' ')).join(' '),...(!d.legacy&&typeof d.total==='number'?{amount:d.total,currency:d.header?.['Currency Type']||''}:{})}));}
+ if(coreConfigs[page]&&!coreConfigs[page].readOnly&&Array.isArray(cloudSection(`dfab-erp-${page}`))){const config=coreConfigs[page];return arrayRows(`dfab-erp-${page}`).filter(Array.isArray).map(r=>{const fields=recordToObject(config.columns,r);const extra=detailsFromRow(config.columns,r);const date=isoDate(extra?.header?.Date||fields.Date||fields['PO Date']||fields['Invoice Date']);return {reference:String(r[0]||''),party:String(fields.Customer||fields.Vendor||fields.Supplier||fields.Product||fields.Item||''),date,status:String(fields.Status||fields['QC Status']||fields.Stage||'')};});}
+ throw new Error('Live data queries for this page are not configured. You can still open the page directly.');
+}
 function getReferenceRecords(module){
   const invoice=module==='Sales Invoice';
   const bom=module==='Production BOM';

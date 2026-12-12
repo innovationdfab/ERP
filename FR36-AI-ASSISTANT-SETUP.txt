@@ -1,0 +1,10 @@
+DFAB OneERP FR36 — Voice-first assistant and scoped transaction controls
+Baseline: FR35 Full Voice Assistant. No HSN or Sarvam calling integration added.
+Install the assistant-only archive in a separate folder. Close the local dev server, then run:
+powershell -ExecutionPolicy Bypass -File .\Apply-FR36-Assistant.ps1 -ProjectRoot "D:\DFAB PROJECT\ERP\dfab-erp-home"
+The installer checks file hashes, backs up modified files and refuses local conflicts. If it refuses, merge the changes; do not replace the whole working folder.
+No new SQL is needed when FR34 and FR35 history migrations are installed. Keep your existing Gemini secrets. Redeploy only:
+supabase functions deploy erp-assistant-intent --no-verify-jwt --project-ref jcqddfmmckjqncdnaccx
+Run npm ci (Node 24) if dependencies are missing and npm run dev. Click the robot, allow microphone access. Say Open chat to type; X stops recording and speech. Voice capture uses existing Gemini audio interpretation and browser/cloud voice capability. Language availability depends on actual voice providers. Test with headphones.
+Commands: Open Sales Enquiry; Scroll down; Open row 3 (use actual visible row number); Edit this; Set Order Remarks to Test (exact allowed field); Save as draft; Approve this (saved approval-pending document); Open chat; Close chat. Saves and approvals use existing ERP confirmation, validation and permission checks; no bulk or unrestricted writes. Existing transaction register and supported fields only, not all master pages, fields, generic clicks or external applications. Navigation retains FR35 coverage. Use test records before live approval. A change in page/record while interpreting blocks action. No microphone recordings are stored in history. Existing private gzip history/Delete All preserved.
+Tests: 441/441 repository tests passed before final history-label adjustment; 25/25 assistant tests passed after adjustment. Production build/lint/typecheck blocked by missing Vite/ESLint dependencies. Live browser, microphone, Gemini, Windows installer and database mutations not verified.

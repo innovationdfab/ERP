@@ -1,0 +1,78 @@
+[
+  {
+    "path": "src/main.jsx",
+    "baseline": [
+      "a6195b344011d8ea2a7dc5d627c593066767b544de5f0b29cc1cc08b0033bbd9"
+    ],
+    "updated": "393d8dc6c2789d19714927967c5f3e6b1d6c9d34a1088657da00c7fbd9bc610c"
+  },
+  {
+    "path": "src/process-workspace.jsx",
+    "baseline": [
+      "3fca4e95f65c62f528358ccf328cd94d61f01b645068fe0bc2ee644f834296de"
+    ],
+    "updated": "f0681cc649cf06a6f41b5b9c15514edc9e9e426456acc214694faef9f489b880"
+  },
+  {
+    "path": "src/process-store.js",
+    "baseline": [
+      "5d132fcd5620b4a2fe025b242fc004da7a8fd77375e80715eca83057780d20aa"
+    ],
+    "updated": "ad50441c419aa10056491deb3ae8c6ac0c53967816d59094222b2d5632ddb38a"
+  },
+  {
+    "path": "src/erp-assistant.jsx",
+    "baseline": [
+      "8a1d552bfabbc24a3e9f4a04980f1b5ac3a6caeef39850e9e240ea2957e0e7ab"
+    ],
+    "updated": "b07004b0afe3c772b6759ae536acd496cc9ff037192de89c980ed4e7911e44cf"
+  },
+  {
+    "path": "src/erp-assistant.css",
+    "baseline": [
+      "8cca2280adcf9cfbbb10059613252f6001eed5c2aa33cc09f48713f25b1b25bd"
+    ],
+    "updated": "ea2b6ad313ea4593f6308b8e0d2e6e77292305f140ca0650d03c678e60d94080"
+  },
+  {
+    "path": "src/erp-assistant-model.js",
+    "baseline": [
+      "13b13b7b855c2b4175976f68d12ae7e763ca6dfc2f8cdd7f714a9a16ed7348ca"
+    ],
+    "updated": "58bb58850b682e52624f1958853bc5ae12c2b564f71dae94539dfe22fe12bc47"
+  },
+  {
+    "path": "src/erp-assistant-voice.js",
+    "baseline": [],
+    "updated": "6dde26247854c2aca30ca768d5779082c982a4f1fb14483a79b6b61d9a988aad"
+  },
+  {
+    "path": "src/erp-assistant-draft.js",
+    "baseline": [],
+    "updated": "29aa3f4c532eaa95318639326f277367ead86532fe2e96942f4ea35386099c62"
+  },
+  {
+    "path": "supabase/functions/erp-assistant-intent/index.ts",
+    "baseline": [
+      "94b54ca13fe088db5db6023a9fd04463de598de43cc14dd89715e6921fec617b",
+      "e4397aa547eb611dd79d484a63cbe8ff148e013380801b795df4de3473d70a01",
+      "a163373e46e10addbbb30945dfb5ae9ba7750f67a3089acdbb03e28cfb41ca84"
+    ],
+    "updated": "79756ad6865fbafbd358e0a2151cb773122c1fff1f91de7f70a5154ddb4c4914"
+  },
+  {
+    "path": "tests/erp-assistant-fr35.test.js",
+    "baseline": [],
+    "updated": "8679284bd2af64897669664e7aa6088782a4c66fc15760cad108db564761babb"
+  },
+  {
+    "path": "ERP_AI_ASSISTANT_FR35.sql",
+    "baseline": [],
+    "updated": "a6e1d01542af52465265270125f390cd1fa483c8ea240c567898cf45c0e63c0b"
+  },
+  {
+    "path": "FR35-AI-ASSISTANT-SETUP.md",
+    "baseline": [],
+    "updated": "a664b6927bc21a1d2affc54bcc514dcf00897d4f04955baba0fbdeeaa9cc1849"
+  }
+]
