@@ -1,0 +1,223 @@
+diff --git a/src/erp-assistant-voice.js b/src/erp-assistant-voice.js
+index 14ca878..bd927d9 100644
+--- a/src/erp-assistant-voice.js
++++ b/src/erp-assistant-voice.js
+@@ -99,7 +99,7 @@ export function openOriginalRecognition({onText,onError,onReady=()=>{},onSpeech=
+ // when to send a recording, never to gate or attenuate the captured waveform.
+ // The caller supplies elapsed milliseconds from a monotonic recording clock.
+ export function createUtteranceDetector({silenceMs=700,minVoiceMs=90,maxSpeechMs=45000,maxIdleMs=12000,initialNoise=null}={}){
+- let noise=Number.isFinite(initialNoise)?Math.max(.000008,initialNoise):null,calibration=[],onset=null,lastVoice=null,speechStart=null,previous=0,voicedMs=0;
++ let noise=Number.isFinite(initialNoise)?Math.max(.000008,initialNoise):null,calibration=[],onset=null,lastVoice=null,speechStart=null,previous=0,voicedMs=0,startupHigh=0,startupLast=0,startupSince=null;
+  return (rms,peak,elapsed)=>{
+   const time=Math.max(previous,Number(elapsed)||0),dt=Math.min(100,time-previous);previous=time;
+   const level=Math.max(0,Number(rms)||0,(Number(peak)||0)*.18);
+@@ -114,6 +114,13 @@ export function createUtteranceDetector({silenceMs=700,minVoiceMs=90,maxSpeechMs
+   // Relative hysteresis distinguishes speech onset from trailing room noise.
+   const threshold=Math.max(.000045,noise*(speechStart===null?1.85:1.35)+.000012);
+   const loud=level>threshold;
++  // A person may start speaking before the initial noise calibration finishes.
++  // Recover that first utterance when its initial energy falls back to quiet.
++  // Constant startup fan noise is not itself considered an utterance.
++  if(speechStart===null&&time<=1800){
++   if(level>Math.max(.000045,startupHigh*.7)){if(startupSince===null)startupSince=time;startupHigh=Math.max(startupHigh,level);startupLast=time;}
++   if(startupSince!==null&&startupLast-startupSince>=minVoiceMs&&time-startupLast>=150&&level<startupHigh*.3){speechStart=startupSince;lastVoice=startupLast;return {kind:'speech',startMs:speechStart,level,noise};}
++  }
+   if(speechStart===null){
+    if(loud){if(onset===null){onset=time;voicedMs=0;}voicedMs+=dt;lastVoice=time;}
+    else{if(onset!==null&&time-lastVoice>110){onset=null;voicedMs=0;}if(onset===null)noise=Math.max(.000008,noise+(level-noise)*(level<noise?.25:.07));}
+@@ -146,7 +153,7 @@ export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus
+   if(!buffer.length||!buffer.numberOfChannels)throw Error('Microphone returned an empty recording.');
+   // Keep a pre-roll before the detected onset. Bound the upload to canonical
+   // 16 kHz PCM <= 48 s even when the microphone was idle before the question.
+-  const offset=Math.min(buffer.length-1,Math.max(0,Math.floor((offsetMs-400)*buffer.sampleRate/1000)));
++  const offset=Math.min(buffer.length-1,Math.max(0,Math.floor((offsetMs-650)*buffer.sampleRate/1000)));
+   const end=Math.min(buffer.length,offset+Math.floor(48*buffer.sampleRate));
+   const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i).subarray(offset,end));
+   let best=channels[0],bestPeak=0;for(const channel of channels){let peak=0;for(const value of channel)peak=Math.max(peak,Math.abs(value));if(peak>bestPeak){best=channel;bestPeak=peak;}}
+@@ -198,6 +205,13 @@ export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus
+ // Explicit wake phrase. Allow spaces/hyphens between spoken DFAB letters,
+ // but not a substring of a longer word or an unrelated utterance.
+ export function extractWakeCommand(text){
+- const match=String(text||'').trim().match(/^hey[\s,]+d[\s-]*f[\s-]*a[\s-]*b(?=$|[\s,.!?:;—-])/i);
++ const match=String(text||'').trim().match(/^hey[\s,]+(?:d[\s.\-]*f[\s.\-]*a[\s.\-]*b|dee[\s-]*fab)(?=$|[\s,.!?:;—-])/i);
+  if(!match)return null;return {command:String(text).trim().slice(match[0].length).replace(/^[\s,.!?:;—-]+/,'').trim()};
+ }
++
++// A wake phrase may take a cloud round-trip. Hold at most one next recording;
++// it may only be released after a successful, standalone wake phrase.
++export function createWakeBuffer(){
++ let pending=null,accepting=true;
++ return {canRecord:()=>accepting&&pending===null,offer:(audio,meta)=>{if(!accepting||pending!==null)return false;pending={audio,meta};return true;},discard:()=>{accepting=false;pending=null;},finish:activated=>{const next=activated&&accepting?pending:null;accepting=false;pending=null;return next;}};
++}
+diff --git a/src/erp-assistant.jsx b/src/erp-assistant.jsx
+index 1628368..cc7dbbf 100644
+--- a/src/erp-assistant.jsx
++++ b/src/erp-assistant.jsx
+@@ -1,7 +1,7 @@
+ import React,{useEffect,useRef,useState} from 'react';
+ import {rpc,invokeFunction} from './backend/supabase-rest.js';
+ import {localPlan,localConversation,validateExtendedPlan,answerRows,packHistory,unpackHistory,selectTasks,validLocale,scriptLocale} from './erp-assistant-model.js';
+-import {openRecordedRecognition,extractWakeCommand} from './erp-assistant-voice.js';
++import {openRecordedRecognition,extractWakeCommand,createWakeBuffer} from './erp-assistant-voice.js';
+ import {todayISO} from './erp-utils.js';
+ import './erp-assistant.css';
+ import {parseControl,runWorkspaceCommand,assistantWorkspaceContext,scrollErp} from './erp-assistant-control.js';
+@@ -20,12 +20,12 @@ export function AssistantHistory({token}){
+ export function ErpAssistant(props){
+  const [visible,setVisible]=useState(false),[mic,setMic]=useState(false),[phase,setPhase]=useState('Ready'),[question,setQuestion]=useState(''),[heard,setHeard]=useState(''),[result,setResult]=useState(null),[error,setError]=useState(''),[lang,setLang]=useState('en-IN'),[typing,setTyping]=useState(false),[standby,setStandby]=useState(false),[wakeConsent,setWakeConsent]=useState(false),[needsReview,setNeedsReview]=useState(false);
+  const latest=useRef(props),alive=useRef(true),seq=useRef(0),capture=useRef(null),opening=useRef(false),micEpoch=useRef(0),speaking=useRef(false),session=useRef(crypto.randomUUID()),previous=useRef(''),prevQuestion=useRef(''),voiceRef=useRef(true),pendingDraft=useRef(null),micEnabled=useRef(false),processing=useRef(false),playEpoch=useRef(0),cloudAudio=useRef(null),playTimer=useRef(null),speechUtterance=useRef(null),playContext=useRef(null);
+- const idleWindows=useRef(0),voiceFailures=useRef(0),wakeOnlyRef=useRef(false),reviewPending=useRef(false);
++ const idleWindows=useRef(0),voiceFailures=useRef(0),wakeOnlyRef=useRef(false),reviewPending=useRef(false),wakeCheck=useRef(null);
+  const spokenLocale=useRef(lang);spokenLocale.current=lang;
+  latest.current=props;
+  function interrupt(){clearTimeout(playTimer.current);speechUtterance.current=null;playEpoch.current++;speaking.current=false;globalThis.speechSynthesis?.cancel();if(cloudAudio.current){cloudAudio.current.player.pause();if(cloudAudio.current.url)URL.revokeObjectURL(cloudAudio.current.url);cloudAudio.current=null;}}
+- function stopMic(cancel=true){micEpoch.current++;micEnabled.current=false;wakeOnlyRef.current=false;setStandby(false);reviewPending.current=false;setNeedsReview(false);setWakeConsent(false);capture.current?.stop();capture.current=null;setMic(false);processing.current=false;if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
+- useEffect(()=>{alive.current=true;const hide=()=>{if(document.visibilityState!=='visible'){stopMic();setVisible(false);setTyping(false);}};document.addEventListener('visibilitychange',hide);return()=>{alive.current=false;seq.current++;micEpoch.current++;capture.current?.stop();capture.current=null;interrupt();playContext.current?.close().catch(()=>{});playContext.current=null;document.removeEventListener('visibilitychange',hide);};},[]);
++ function stopMic(cancel=true){wakeCheck.current?.discard();wakeCheck.current=null;micEpoch.current++;micEnabled.current=false;wakeOnlyRef.current=false;setStandby(false);reviewPending.current=false;setNeedsReview(false);setWakeConsent(false);capture.current?.stop();capture.current=null;setMic(false);processing.current=false;if(cancel){seq.current++;interrupt();pendingDraft.current=null;}setPhase('Ready');}
++ useEffect(()=>{alive.current=true;const hide=()=>{if(document.visibilityState!=='visible'){stopMic();setVisible(false);setTyping(false);}};document.addEventListener('visibilitychange',hide);return()=>{wakeCheck.current?.discard();wakeCheck.current=null;alive.current=false;seq.current++;micEpoch.current++;capture.current?.stop();capture.current=null;interrupt();playContext.current?.close().catch(()=>{});playContext.current=null;document.removeEventListener('visibilitychange',hide);};},[]);
+  const current=id=>alive.current&&seq.current===id;
+  function speak(text,locale,id=seq.current){
+   if(!voiceRef.current||!current(id))return false;interrupt();const epoch=playEpoch.current;const live=()=>current(id)&&playEpoch.current===epoch&&voiceRef.current;
+@@ -63,11 +63,12 @@ export function ErpAssistant(props){
+     if(!current(id))return;
+     if(voice?.voice_protocol!==45||typeof voice.transcript!=='string')throw Object.assign(Error('Voice backend version mismatch. Deploy the FR45 erp-assistant-intent function and restart the assistant.'),{voiceCode:'VOICE_VERSION_MISMATCH'});
+     voiceFailures.current=0;q=voice.transcript.trim().slice(0,2000);locale=scriptLocale(q)!=='en-IN'?scriptLocale(q):validLocale(voice.locale||scriptLocale(q));
+-    if(wakeOnly){
++    if(wakeOnly||extractWakeCommand(q)){
+      const wake=extractWakeCommand(q);
+-     if(!wake){q='';res={text:'',standbyIgnored:true};return res;}
++     if(!wake){wakeCheck.current?.discard();q='';res={text:'',standbyIgnored:true};return res;}
+      wakeOnlyRef.current=false;setStandby(false);idleWindows.current=0;q=wake.command;
+      if(!q){res={text:'',wakeActivated:true};return res;}
++     wakeCheck.current?.discard();
+     }
+     if(!q){idleWindows.current++;res={text:'No clear speech was returned. Speak again while the microphone is listening.',noSpeech:true};return res;}
+     idleWindows.current=0;setHeard(q);setPhase('Working…');
+@@ -143,8 +144,9 @@ export function ErpAssistant(props){
+    if(!alive.current)return;
+    const interrupted=!current(id);if(interrupted&&!res?.failed)res={text:'Interrupted before completing this request.'};
+    if(!quiet&&current(id)){
++    if(audio&&res?.failed)wakeCheck.current?.discard();
+     processing.current=false;
+-    if(res?.standbyIgnored||res?.wakeActivated){setHeard('');setResult(null);setError('');setPhase(wakeOnlyRef.current?'Standby · say Hey DFAB':'Listening');return;}
++    if(res?.standbyIgnored||res?.wakeActivated){setHeard('');setResult(null);setError('');setPhase(wakeOnlyRef.current?'Standby · say Hey DFAB':'Listening — say your command');return res;}
+     setHeard(q||'');setResult(res);setLang(locale);
+     if(res?.reviewRequired){setPhase('Review captured instruction');}
+     else if(audio&&res?.noSpeech){if(idleWindows.current>=3){stopMic(false);setTyping(true);setPhase('Voice paused after 3 empty recordings');setError('No speech returned after three attempts. Click X and restart to avoid consuming the AI quota.');}else setPhase(wakeOnlyRef.current?'Standby · say Hey DFAB':'Listening again — speak now');}
+@@ -165,7 +167,7 @@ export function ErpAssistant(props){
+  function startMic(mode='active'){
+   if(visible||opening.current||capture.current){stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');return;}
+   setVisible(true);setTyping(false);setHeard('');setResult(null);setError('');setQuestion('');setWakeConsent(false);wakeOnlyRef.current=mode==='standby';setStandby(wakeOnlyRef.current);reviewPending.current=false;setNeedsReview(false);interrupt();seq.current++;pendingDraft.current=null;processing.current=false;
+-  idleWindows.current=0;voiceFailures.current=0;opening.current=true;const epoch=++micEpoch.current;const valid=()=>alive.current&&epoch===micEpoch.current;
++  wakeCheck.current?.discard();wakeCheck.current=null;idleWindows.current=0;voiceFailures.current=0;opening.current=true;const epoch=++micEpoch.current;const valid=()=>alive.current&&epoch===micEpoch.current;
+   setPhase('Requesting microphone');micEnabled.current=true;
+   try{
+    // Probe once, in parallel with microphone permission and the first question.
+@@ -174,11 +176,21 @@ export function ErpAssistant(props){
+    const probe=invokeFunction('erp-assistant-intent',{voice_probe:45},{accessToken:latest.current.token,timeoutMs:12000}).then(info=>{if(!valid())return false;if(info?.voice_protocol!==45||info.release!=='FR45')throw Error('FR45 voice backend is not deployed.');backendReady=true;return true;}).catch(e=>{if(valid()){stopMic(false);setTyping(true);setError('Voice backend check failed: '+e.message+'. Deploy FR45 and retry.');setPhase('Voice setup required');}return false;});
+    // MediaRecorder receives actual audio; adaptive end detection submits once
+    // speech has ended rather than waiting for a fixed eight-second window.
+-   const instance=openRecordedRecognition({speechEndMs:450,maxSpeechMs:45000,isBusy:()=>processing.current||speaking.current||reviewPending.current,
+-    onReady:()=>{if(valid()){setMic(true);setPhase(wakeOnlyRef.current?'Standby · say Hey DFAB':'Listening');}},
+-    onSpeech:()=>{if(valid()){setHeard('');setResult(null);setError('');setPhase(wakeOnlyRef.current?'Standby · checking wake phrase':'Hearing you…');}},
+-    onStatus:()=>{if(valid())setPhase(wakeOnlyRef.current?'Standby · checking wake phrase':'Recognizing speech…');},
+-    onAudio:(audio,meta)=>{if(!valid()||!micEnabled.current)return;const wakeOnly=wakeOnlyRef.current;setHeard('');setPhase(wakeOnly?'Checking wake phrase…':'Recognizing speech…');processing.current=true;const id=++seq.current;const submitAudio=()=>{if(valid()&&current(id))void run({audio,source:'voice',id,wakeOnly,requiresReview:meta?.requiresReview===true}).catch(e=>{if(current(id)){stopMic(false);setError(e.message||'Assistant request failed.');setTyping(true);}});};if(backendReady)submitAudio();else void probe.then(ok=>{if(ok)submitAudio();});},
++   const instance=openRecordedRecognition({speechEndMs:450,maxSpeechMs:45000,isBusy:()=>speaking.current||reviewPending.current||(processing.current&&!wakeCheck.current?.canRecord()),
++    onReady:()=>{if(valid()){setMic(true);if(wakeCheck.current&&processing.current)setPhase('Checking Hey DFAB — speak your command now');else setPhase(wakeOnlyRef.current?'Standby · say Hey DFAB':'Listening');}},
++    onSpeech:()=>{if(valid()){if(wakeCheck.current&&processing.current){setPhase('Hearing your next command…');return;}setHeard('');setResult(null);setError('');setPhase(wakeOnlyRef.current?'Hearing wake phrase…':'Hearing you…');}},
++    onStatus:()=>{if(valid()){setMic(false);setPhase(wakeCheck.current&&processing.current?'Capturing your next command…':wakeOnlyRef.current?'Checking Hey DFAB…':'Recognizing speech…');}},
++    onAudio:(audio,meta)=>{if(!valid()||!micEnabled.current)return;setMic(false);
++     if(wakeCheck.current){if(wakeCheck.current.offer(audio,{...meta,page:latest.current.currentPage,identity:assistantWorkspaceContext(latest.current.currentPage)?.identity}))setPhase('Command captured — checking Hey DFAB…');return;}
++     const dispatch=(audio,meta,wakeOnly)=>{setHeard('');setPhase(wakeOnly?'Checking wake phrase…':'Recognizing speech…');processing.current=true;const id=++seq.current;
++      const buffer=wakeOnly?createWakeBuffer():null;if(buffer)wakeCheck.current=buffer;
++      const submitAudio=()=>{if(valid()&&current(id))void run({audio,source:'voice',id,wakeOnly,requiresReview:meta?.requiresReview===true}).then(res=>{
++       if(!buffer||!valid()||!current(id)||wakeCheck.current!==buffer)return;
++       const next=buffer.finish(res?.wakeActivated===true);wakeCheck.current=null;
++       if(next){const page=latest.current.currentPage;if(next.meta.page!==page||next.meta.identity!==assistantWorkspaceContext(page)?.identity){setError('The page or record changed during wake-up. Repeat your command.');setPhase('Listening — say your command');return;}dispatch(next.audio,next.meta,false);}
++      }).catch(e=>{if(current(id)){stopMic(false);setError(e.message||'Assistant request failed.');setTyping(true);}});};if(backendReady)submitAudio();else void probe.then(ok=>{if(ok)submitAudio();});};
++     dispatch(audio,meta,wakeOnlyRef.current);
++    },
+     onError:e=>{if(valid()){stopMic();setError(e.message);setTyping(true);setPhase('Microphone stopped — click X and restart');}}
+    });
+    if(!valid()){instance.stop();return;}capture.current=instance;
+@@ -186,11 +198,11 @@ export function ErpAssistant(props){
+    try{const AC=globalThis.AudioContext||globalThis.webkitAudioContext;if(AC){playContext.current ||= new AC();playContext.current.resume().catch(()=>{});}globalThis.speechSynthesis?.resume();globalThis.speechSynthesis?.getVoices();}catch{/* playback fallback remains available */}
+   }catch(e){if(valid()){stopMic();setError(e.message||'Microphone permission denied.');}}finally{opening.current=false;}
+  }
+- function submit(e){e.preventDefault();const q=question.trim();if(!q)return;setQuestion('');wakeOnlyRef.current=false;setStandby(false);reviewPending.current=false;setNeedsReview(false);interrupt();processing.current=true;capture.current?.pause();const id=++seq.current;void run({text:q,source:'text',id}).catch(e=>{if(current(id)){processing.current=false;setError(e.message||'Assistant request failed.');setPhase('Ready');}});}
++ function submit(e){e.preventDefault();const q=question.trim();if(!q)return;wakeCheck.current?.discard();wakeCheck.current=null;setQuestion('');wakeOnlyRef.current=false;setStandby(false);reviewPending.current=false;setNeedsReview(false);interrupt();processing.current=true;capture.current?.pause();const id=++seq.current;void run({text:q,source:'text',id}).catch(e=>{if(current(id)){processing.current=false;setError(e.message||'Assistant request failed.');setPhase('Ready');}});}
+  return <div className="erp-ai-widget fr35-voice-first fr36-assistant">
+   {visible&&<section className="fr36-notice" aria-label="DFAB AI Assistant">
+    <header><div className="fr36-status" role="status"><i className={mic?'ai-dot active':'ai-dot'}/><span>{phase}{mic?` · ${lang}`:""}</span></div><button className="fr36-close" aria-label="Stop conversation" onClick={()=>{stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');}}>×</button></header>
+-   {standby&&<div className="fr45-standby-note">Wake-word standby is on. Detected speech is sent to Gemini to check for Hey DFAB. Click X to turn the microphone off.</div>}
++   {standby&&<div className="fr45-standby-note">Wake-word standby is on. Say Hey DFAB, then your command. Detected speech is sent to Gemini; one follow-up can be captured while the wake phrase is checked. Click X to turn the microphone off.</div>}
+    {heard&&<div className="ai-heard" aria-live="polite"><small>You said</small><p>{heard}</p></div>}
+    {result&&<div className="ai-answer" aria-live="polite"><small>Assistant</small><p>{result.localScreenData?result.text:result.spoken||result.text}</p></div>}
+    {error&&<p className="ai-error" role="alert">{error}</p>}
+diff --git a/tests/erp-assistant-fr35.test.js b/tests/erp-assistant-fr35.test.js
+index b4af1d6..c777324 100644
+--- a/tests/erp-assistant-fr35.test.js
++++ b/tests/erp-assistant-fr35.test.js
+@@ -14,5 +14,5 @@ test('draft rejects unknown parties, products, invalid qty/date, unsupported fie
+ test('WAV payload is mono 16-bit PCM, 16 kHz with accurate sample data size',()=>{const wav=Buffer.from(wavBase64([Float32Array.from({length:4800},()=>.5)],48000),'base64');assert.equal(wav.toString('ascii',0,4),'RIFF');assert.equal(wav.toString('ascii',8,12),'WAVE');assert.equal(wav.readUInt32LE(24),16000);assert.equal(wav.readUInt16LE(22),1);assert.equal(wav.readUInt16LE(34),16);assert.equal(wav.readUInt32LE(40),3200);assert.equal(wav.length,3244);assert.equal(wav.readInt16LE(44),16383);});
+ test('voice history retains transcript, response, language, source and session in compressed entry',async()=>{const entry={session:'test',question:'வணக்கம்',answer:'வணக்கம்',spoken:'வணக்கம்',language:'ta-IN',source:'voice',status:'completed'};assert.deepEqual(await unpackHistory(await packHistory(entry)),entry);});
+ test('delete all uses authenticated organization and user scope; no transaction table deletion',()=>{const sql=fs.readFileSync(new URL('../ERP_AI_ASSISTANT_FR35.sql',import.meta.url),'utf8');assert.match(sql,/delete from public\.erp_assistant_history_fr34 where organization_id=org and user_id=u/i);assert.match(sql,/auth\.uid\(\)/);assert.match(sql,/erp_has_permission\('ERP\.VIEW'\)/);assert.match(sql,/revoke all on function public\.erp_assistant_delete_all\(\) from public,anon/i);});
+-test('voice launch and pending draft handoff maintain user/org boundaries',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8'), form=fs.readFileSync(new URL('../src/process-workspace.jsx',import.meta.url),'utf8');assert.match(ui,/onClick=\{\(\)=>startMic\('active'\)\}/);assert.match(ui,/onAudio:\(audio,meta\)=>.*const id=\+\+seq\.current;.*if\(valid\(\)&&current\(id\)\)void run/);assert.match(ui,/erp_assistant_delete_all/);assert.match(form,/next\?\.assistantDraft.*next\.owner.*next\.organization/);});
++test('voice launch and pending draft handoff maintain user/org boundaries',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8'), form=fs.readFileSync(new URL('../src/process-workspace.jsx',import.meta.url),'utf8');assert.match(ui,/onClick=\{\(\)=>startMic\('active'\)\}/);assert.match(ui,/onAudio:\(audio,meta\)=>[\s\S]*?const id=\+\+seq\.current;[\s\S]*?if\(valid\(\)&&current\(id\)\)void run/);assert.match(ui,/erp_assistant_delete_all/);assert.match(form,/next\?\.assistantDraft.*next\.owner.*next\.organization/);});
+ test('cloud voice fallback is server-configurable and uses WAV response, no new client secret',()=>{const backend=fs.readFileSync(new URL('../supabase/functions/erp-assistant-intent/index.ts',import.meta.url),'utf8');assert.match(backend,/ERP_ASSISTANT_TTS_MODEL/);assert.match(backend,/responseModalities:\['AUDIO'\]/);assert.match(backend,/Cloud voice is not configured/);assert.match(backend,/Gemini API error \$\{response.status\}/);});
+diff --git a/tests/erp-assistant-fr40.test.js b/tests/erp-assistant-fr40.test.js
+index 7b1af86..23f1926 100644
+--- a/tests/erp-assistant-fr40.test.js
++++ b/tests/erp-assistant-fr40.test.js
+@@ -18,4 +18,4 @@ test('receiver waits until ERP processing and playback are finished before rearm
+ });
+ test('network or permission errors are exposed and do not silently switch to audio capture',()=>{const errors=[];const capture=openOriginalRecognition({Recognition,onText:()=>assert.fail(),onError:e=>errors.push(e.message)});const r=latest();r.onerror({error:'network'});assert.deepEqual(errors,['Speech recognition: network']);assert.equal(r.aborted,true);capture.stop();});
+ test('X stop and typed pause discard late native events',async()=>{const capture=openOriginalRecognition({Recognition,retryMs:10,onText:()=>assert.fail('late result'),onError:e=>assert.fail(e.message)});const r=latest(),late=r.onresult;capture.pause();late({results:[[{transcript:'late'}]]});capture.stop();await wait(25);assert.equal(latest(),r);});
+-test('UI records actual audio and shows transcribed text before processing ERP intent',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8');assert.match(ui,/const instance=openRecordedRecognition/);assert.match(ui,/onAudio:\(audio,meta\)=>.*void run\(\{audio/);assert.match(ui,/setHeard\(q\);setPhase\('Working…'\)/);assert.match(ui,/onReady:.*setMic\(true\);setPhase\(wakeOnlyRef.current\?'Standby · say Hey DFAB':'Listening'\)/);});
++test('UI records actual audio and shows transcribed text before processing ERP intent',()=>{const ui=fs.readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8');assert.match(ui,/const instance=openRecordedRecognition/);assert.match(ui,/onAudio:\(audio,meta\)=>[\s\S]*?void run\(\{audio/);assert.match(ui,/setHeard\(q\);setPhase\('Working…'\)/);assert.match(ui,/onReady:.*setMic\(true\);.*setPhase\(wakeOnlyRef.current\?'Standby · say Hey DFAB':'Listening'\)/);});
+diff --git a/tests/erp-assistant-fr45.test.js b/tests/erp-assistant-fr45.test.js
+index 6467575..05b02f8 100644
+--- a/tests/erp-assistant-fr45.test.js
++++ b/tests/erp-assistant-fr45.test.js
+@@ -49,7 +49,7 @@ test('FR45 expanded audio validation accepts 25 seconds only under the new bound
+ });
+ test('FR45 explicit standby consent, stop, cancellation, and private history guards are wired',()=>{
+  const ui=read('src/erp-assistant.jsx');assert.match(ui,/onClick=\{\(\)=>startMic\('standby'\)\}/);assert.match(ui,/Detected speech is sent to Gemini/);
+- assert.match(ui,/if\(!wake\)\{q='';res=\{text:'',standbyIgnored:true\};return res;/);
++ assert.match(ui,/if\(!wake\)\{wakeCheck\.current\?\.discard\(\);q='';res=\{text:'',standbyIgnored:true\};return res;/);
+  assert.match(ui,/if\(res\?\.standbyIgnored\|\|res\?\.wakeActivated\)/);assert.match(ui,/capture.current\?\.stop\(\)/);assert.match(ui,/micEpoch.current\+\+/);
+  assert.match(ui,/info\?\.voice_protocol!==45\|\|info.release!=='FR45'/);assert.match(ui,/if\(!localView\)await api.refresh\(\)/);assert.match(ui,/erp_assistant_delete_all/);
+ });
+diff --git a/tests/erp-assistant-fr46.test.js b/tests/erp-assistant-fr46.test.js
+new file mode 100644
+index 0000000..678f5cd
+--- /dev/null
++++ b/tests/erp-assistant-fr46.test.js
+@@ -0,0 +1,27 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFileSync} from 'node:fs';
++import {createWakeBuffer,createUtteranceDetector,extractWakeCommand} from '../src/erp-assistant-voice.js';
++const ui=readFileSync(new URL('../src/erp-assistant.jsx',import.meta.url),'utf8');
++test('FR46 captures one follow-up while checking a standalone wake phrase',()=>{
++ const queue=createWakeBuffer();assert.equal(queue.canRecord(),true);assert.equal(queue.offer('first',{page:'Home'}),true);assert.equal(queue.canRecord(),false);assert.equal(queue.offer('second',{}),false);assert.deepEqual(queue.finish(true),{audio:'first',meta:{page:'Home'}});assert.equal(queue.finish(true),null);assert.equal(queue.canRecord(),false);
++});
++test('FR46 rejected wake phrases and manual stop discard queued audio',()=>{
++ const rejected=createWakeBuffer();rejected.offer('unrelated',{});assert.equal(rejected.finish(false),null);const cancelled=createWakeBuffer();cancelled.offer('cancelled',{});cancelled.discard();assert.equal(cancelled.finish(true),null);assert.equal(cancelled.offer('late',{}),false);
++});
++test('FR46 handles common wake phrase transcriptions without fuzzy activation',()=>{
++ for(const phrase of ['Hey DFAB','Hey D.F.A.B.','Hey Dee Fab','Hey D-FAB'])assert.deepEqual(extractWakeCommand(phrase),{command:''},phrase);
++ assert.deepEqual(extractWakeCommand('Hey Dee Fab, open purchase orders'),{command:'open purchase orders'});
++ for(const phrase of ['hey default','hey dfabricate','please hey dfab','hey fab'])assert.equal(extractWakeCommand(phrase),null);
++});
++test('FR46 immediate speech during initial calibration is recovered on the first pause',()=>{
++ const detector=createUtteranceDetector({silenceMs:450});const events=[];
++ for(let t=25;t<=900;t+=25){const level=t<=400?.002:.00002;events.push({t,...detector(level,level,t)});}
++ assert.ok(events.some(e=>e.kind==='speech'));assert.equal(events.find(e=>e.kind==='finish')?.t,850);
++});
++test('FR46 steady startup room noise still does not upload a recording',()=>{
++ const detector=createUtteranceDetector();const events=[];for(let t=25;t<=12000;t+=25)events.push(detector(.003,.003,t));assert.equal(events.some(e=>e.kind==='speech'||e.kind==='finish'),false);assert.equal(events.at(-1).kind,'idle');
++});
++test('FR46 integration keeps capture available only for a pending wake and never dispatches an unverified follow-up',()=>{
++ assert.match(ui,/processing\.current&&!wakeCheck\.current\?\.canRecord\(\)/);assert.match(ui,/const next=buffer\.finish\(res\?\.wakeActivated===true\)/);assert.match(ui,/wakeCheck\.current!==buffer/);assert.match(ui,/if\(next\)\{const page=latest\.current\.currentPage/);assert.match(ui,/next\.meta\.identity!==assistantWorkspaceContext\(page\)\?\.identity/);assert.match(ui,/function stopMic\(cancel=true\)\{wakeCheck\.current\?\.discard\(\)/);assert.match(ui,/setPhase\(wakeOnlyRef\.current\?'Standby · say Hey DFAB':'Listening — say your command'\);return res/);
++});

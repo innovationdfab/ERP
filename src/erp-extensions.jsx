@@ -173,7 +173,7 @@ export function ErpExtensions({title,access,readDocuments,readRows,readDetails,g
           </div></td></tr>)}
           {!filtered.length&&<tr><td className="empty-cell" colSpan={columns[title].length+1}>{title==='Customer Statements'&&!customer?'Select a customer to view the statement.':'No matching records.'}</td></tr>}
           </tbody></table></div>
-        <div className="data-table-foot"><span>Page {activePage} of {pageCount}</span><div className="pagination"><button disabled={activePage===1} onClick={()=>setPage(activePage-1)}>Previous</button><button disabled={activePage===pageCount} onClick={()=>setPage(activePage+1)}>Next</button></div></div>
+        <div className="data-table-foot"><span>Page {activePage} of {pageCount}</span><div className="pagination" data-erp-page={activePage} data-erp-page-count={pageCount}><button disabled={activePage===1} onClick={()=>setPage(activePage-1)}>Previous</button><button disabled={activePage===pageCount} onClick={()=>setPage(activePage+1)}>Next</button></div></div>
       </section>
     </>}
   </main>;

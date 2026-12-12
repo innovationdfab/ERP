@@ -515,3 +515,10 @@ input[type="file"]{white-space:normal;min-width:0}
   overflow-wrap: normal;
   word-break: normal;
 }
+
+/* FR51: shared table action layout; text actions keep natural width. */
+.row-actions {display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:4px;}
+.row-actions > button {box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;line-height:1.2;white-space:nowrap;overflow-wrap:normal;gap:5px;}
+.row-actions > button:not(.action-pill):not(.primary-pill):not(:has(>svg)) {width:auto!important;height:auto!important;min-height:30px;padding:5px 8px;}
+.row-actions > button:has(>svg:only-child) > svg {flex-shrink:0;}
+.row-actions > button:focus-visible {outline:2px solid #2563eb;outline-offset:2px;}
