@@ -12,8 +12,8 @@ export function normalizeVoiceWav(data,mimeType=''){
 
 // FR41/42 client emits canonical 16 kHz mono 16-bit PCM. Reject corrupt audio
 // locally instead of sending invalid recordings to the provider.
-export function validateInputWav(data){
- if(typeof data!=='string'||data.length>860000||data.length<60)throw Error('Invalid WAV recording length');
+export function validateInputWav(data,maxEncodedLength=860000){
+ if(typeof data!=='string'||data.length>maxEncodedLength||data.length<60)throw Error('Invalid WAV recording length');
  let raw;try{raw=atob(data);}catch{throw Error('Invalid WAV encoding');}
  const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0)),v=new DataView(bytes.buffer);
  const tag=(o,n)=>String.fromCharCode(...bytes.subarray(o,o+n));

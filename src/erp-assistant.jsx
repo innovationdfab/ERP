@@ -5,7 +5,7 @@ import {openRecordedRecognition} from './erp-assistant-voice.js';
 import {todayISO} from './erp-utils.js';
 import './erp-assistant.css';
 import {parseControl,runWorkspaceCommand,assistantWorkspaceContext,scrollErp} from './erp-assistant-control.js';
-import {activeScreen,screenLabels,screenFingerprint,correctedPage,parseScreen,splitScreenSteps,executeScreen,waitForScreen} from './erp-assistant-screen.js';
+import {activeScreen,screenLabels,screenFingerprint,correctedPage,resolveLabel,parseScreen,splitScreenSteps,executeScreen,waitForScreen} from './erp-assistant-screen.js';
 import {askConfirmation} from './in-app-dialog.jsx';
 const save=async(token,id,entry)=>rpc('erp_assistant_save',{p_id:id,p_payload:await packHistory(entry)},{accessToken:token});
 const stamp=v=>new Date(v).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});
@@ -32,7 +32,7 @@ export function ErpAssistant(props){
   const done=()=>{if(live()){speaking.current=false;setPhase(micEnabled.current?'Listening':'Ready');}};
   const language=validLocale(locale),synth=globalThis.speechSynthesis,voices=synth?.getVoices()||[];const v=voices.find(v=>v.lang.toLowerCase()===language.toLowerCase())||voices.find(v=>v.lang.toLowerCase().split('-')[0]===language.split('-')[0]);
   if(synth&&globalThis.SpeechSynthesisUtterance&&(v||language.startsWith('en-'))){
-   const u=new SpeechSynthesisUtterance(text.slice(0,3500));u.lang=language;if(v)u.voice=v;speechUtterance.current=u;speaking.current=true;setPhase('Preparing voice');let started=false;
+   const u=new SpeechSynthesisUtterance(text.slice(0,3500));u.lang=language;u.rate=0.97;u.pitch=1.0;if(v)u.voice=v;speechUtterance.current=u;speaking.current=true;setPhase('Preparing voice');let started=false;
    const fallback=()=>{if(!live())return;clearTimeout(playTimer.current);playEpoch.current++;synth.cancel();speechUtterance.current=null;speaking.current=false;playCloud(text,language,id);};
    u.onstart=()=>{if(live()){started=true;clearTimeout(playTimer.current);setPhase('Speaking');}};
    u.onend=()=>{if(live()){clearTimeout(playTimer.current);speechUtterance.current=null;done();}};
@@ -53,7 +53,7 @@ export function ErpAssistant(props){
   if(!alive.current)return;const api=latest.current,token=api.token,conversation=session.current;const initialWorkspace=assistantWorkspaceContext(api.currentPage);const workspace=initialWorkspace?{document:initialWorkspace.document,editing:initialWorkspace.editing,fields:initialWorkspace.fields,visibleRows:initialWorkspace.visibleRows.map(r=>({row:r.row})),sections:initialWorkspace.sections}:null;
   let initialScreen=null,initialScreenStamp='';try{initialScreen=activeScreen();initialScreenStamp=screenFingerprint(initialScreen);}catch{/* an existing dialog may block screen commands */}
   let q=String(text).trim().slice(0,2000),locale=detectedLocale?validLocale(detectedLocale):scriptLocale(q),plan,res,started=new Date().toISOString();if(!q&&!audio)return;
-  if(current(id)&&!quiet){processing.current=true;setVisible(true);setError('');setResult(null);setHeard(q||'Recognizing your speech…');setPhase(audio?'Transcribing speech…':'Thinking');pendingDraft.current=null;}
+  if(current(id)&&!quiet){processing.current=true;setVisible(true);setError('');setResult(null);setHeard(q);setPhase(audio?'Processing voice…':'Thinking');pendingDraft.current=null;}
   try{
    // Speech transcription is deliberately independent of ERP interpretation.
    // An old deployed function or an upstream error cannot masquerade as an
@@ -62,7 +62,7 @@ export function ErpAssistant(props){
     let voice;try{voice=await invokeFunction('erp-assistant-intent',{voice_protocol:43,transcribe_only:true,language:locale,audio},{accessToken:token,timeoutMs:45000});}catch(e){throw Object.assign(Error(`Voice transcription: ${e.message}`),{voiceCode:e.code||'',voiceStatus:e.status||0});}
     if(!current(id))return;
     if(voice?.voice_protocol!==43||typeof voice.transcript!=='string')throw Object.assign(Error('Voice backend version mismatch. Deploy the FR43 erp-assistant-intent function and restart the assistant.'),{voiceCode:'VOICE_VERSION_MISMATCH'});
-    voiceFailures.current=0;q=voice.transcript.trim().slice(0,2000);locale=validLocale(voice.locale||scriptLocale(q));
+    voiceFailures.current=0;q=voice.transcript.trim().slice(0,2000);locale=scriptLocale(q)!=='en-IN'?scriptLocale(q):validLocale(voice.locale||scriptLocale(q));
     if(!q){idleWindows.current++;res={text:'No clear speech was returned. Speak again while the microphone is listening.',noSpeech:true};return res;}
     idleWindows.current=0;setHeard(q);setPhase('Thinking');
    }
@@ -81,7 +81,7 @@ export function ErpAssistant(props){
     }
     if(!res)res={text:details.map((x,i)=>`${i+1}. ${x.answer}`).join('\n'),steps:details};prevQuestion.current=q;if(!locale.startsWith('en-')&&!details.some(x=>x.localScreenData)){try{const translated=await invokeFunction('erp-assistant-intent',{translate:res.text.slice(0,3500),language:locale},{accessToken:token,timeoutMs:25000});if(translated.text)res.spoken=translated.text;else res.replyLocale='en-IN';}catch{res.replyLocale='en-IN';}}return res;
    }}
-   const sc=parseScreen(q),ctl=parseControl(q),isEnglish=locale.startsWith('en-')&&!/\b(pannu|pannunga|evlo|evvalavu|enna|inniku|innaiku|inikki|kitna|kitne|dikhao|karo|kannada|tamil|hindi|telugu|malayalam)\b/i.test(q);
+   const sc=parseScreen(q),ctl=parseControl(q),isEnglish=locale.startsWith('en-')&&!/\b(pannu|pannunga|evlo|evvalavu|enna|inniku|innaiku|inikki|madi|maadi|madri|madbeku|eshtu|torsi|torisi|kitna|kitne|dikhao|karo|kannada|tamil|hindi|telugu|malayalam)\b/i.test(q);
    let local=null;
    if(isEnglish){
     local=localConversation(q,api.pages);
@@ -92,7 +92,7 @@ export function ErpAssistant(props){
      else if(ctl.operation==='back')local={action:'screen',operation:'click',label:'Back to records'};
     }
     if(!local&&sc){
-     const header=sc.operation==='fill'&&initialWorkspace?.editing&&initialWorkspace.fields.find(f=>f.trim().toLowerCase()===sc.label.trim().toLowerCase());
+     const header=sc.operation==='fill'&&initialWorkspace?.editing&&resolveLabel(sc.label,initialWorkspace.fields);
      if(header)local={action:'control',operation:'fill',field:header,value:sc.value};
      else if(sc.operation!=='fill'||!initialWorkspace?.editing||/\b(search|filter|series|from|to)\b/i.test(sc.label))local={action:'screen',...sc};
     }
@@ -106,8 +106,8 @@ export function ErpAssistant(props){
    if(!current(id)){res={text:'Interrupted before completing this request.'};return;}
    if(!quiet)setHeard(q);setLang(locale);prevQuestion.current=q;
    if(plan.action==='screen'){
-    const page=api.currentPage;if(!api.pages.includes(page)||!initialScreen)throw Error('Open a permitted ERP screen first.');await api.refresh();if(!current(id)||latest.current.currentPage!==page||!initialScreen.isConnected||activeScreen()!==initialScreen||screenFingerprint(initialScreen)!==initialScreenStamp)throw Error('The screen or record changed. Repeat the command on the intended screen.');
-    const message=await executeScreen(plan,{page,root:initialScreen,isCurrent:()=>current(id)&&latest.current.currentPage===page,canAction:action=>api.canScreenAction?.(page,action)===true,confirm:askConfirmation});res={text:message,page,...(['read','read_row'].includes(plan.operation)?{localScreenData:true,replyLocale:locale}: {})};
+    const page=api.currentPage;if(!api.pages.includes(page)||!initialScreen)throw Error('Open a permitted ERP screen first.');await api.refresh();if(!current(id)||latest.current.currentPage!==page||(initialWorkspace&&assistantWorkspaceContext(page)?.identity!==initialWorkspace.identity)||!initialScreen.isConnected||activeScreen()!==initialScreen||screenFingerprint(initialScreen)!==initialScreenStamp)throw Error('The screen or record changed. Repeat the command on the intended screen.');
+    const message=await executeScreen(plan,{page,root:initialScreen,isCurrent:()=>current(id)&&latest.current.currentPage===page,canAction:action=>api.canScreenAction?.(page,action)===true,confirm:askConfirmation});res={text:message,page,...((['read','read_row','focus'].includes(plan.operation)||plan.operation==='choose'&&message.startsWith('Selected the '))?{localScreenData:true,replyLocale:locale,spoken:locale==='ta-IN'?'விவரங்களைத் திரையில் காட்டியுள்ளேன்.':locale==='kn-IN'?'ವಿವರಗಳನ್ನು ಪರದೆಯ ಮೇಲೆ ತೋರಿಸಿದ್ದೇನೆ.':locale.startsWith('en-')?'The details are displayed in the assistant notification.':message}: {})};
    }else if(plan.action==='control'){
     const op=plan.operation;
     if(op==='chat_open'){setTyping(true);res={text:'Opening chat.'};}
@@ -161,11 +161,11 @@ export function ErpAssistant(props){
    const probe=invokeFunction('erp-assistant-intent',{voice_probe:43},{accessToken:latest.current.token,timeoutMs:12000}).then(info=>{if(!valid())return false;if(info?.voice_protocol!==43)throw Error('FR43 voice backend is not deployed.');backendReady=true;return true;}).catch(e=>{if(valid()){stopMic(false);setTyping(true);setError('Voice backend check failed: '+e.message+'. Deploy FR43 and retry.');setPhase('Voice setup required');}return false;});
    // MediaRecorder receives actual audio; adaptive end detection submits once
    // speech has ended rather than waiting for a fixed eight-second window.
-   const instance=openRecordedRecognition({speechEndMs:700,isBusy:()=>processing.current||speaking.current,
+   const instance=openRecordedRecognition({speechEndMs:550,isBusy:()=>processing.current||speaking.current,
     onReady:()=>{if(valid()){setMic(true);setPhase('Listening');}},
-    onSpeech:()=>{if(valid()){setHeard('');setResult(null);setError('');setPhase('Hearing you…');}},
-    onStatus:message=>{if(valid())setPhase(message);},
-    onAudio:audio=>{if(!valid()||!micEnabled.current)return;setHeard('Recognizing your speech…');setPhase('Transcribing speech…');processing.current=true;const id=++seq.current;const submitAudio=()=>{if(valid()&&current(id))void run({audio,source:'voice',id}).catch(e=>{if(current(id)){stopMic(false);setError(e.message||'Assistant request failed.');setTyping(true);}});};if(backendReady)submitAudio();else void probe.then(ok=>{if(ok)submitAudio();});},
+    onSpeech:()=>{if(valid()){setHeard('');setResult(null);setError('');setPhase('Listening…');}},
+    onStatus:()=>{if(valid())setPhase('Processing voice…');},
+    onAudio:audio=>{if(!valid()||!micEnabled.current)return;setHeard('');setPhase('Processing voice…');processing.current=true;const id=++seq.current;const submitAudio=()=>{if(valid()&&current(id))void run({audio,source:'voice',id}).catch(e=>{if(current(id)){stopMic(false);setError(e.message||'Assistant request failed.');setTyping(true);}});};if(backendReady)submitAudio();else void probe.then(ok=>{if(ok)submitAudio();});},
     onError:e=>{if(valid()){stopMic();setError(e.message);setTyping(true);setPhase('Microphone stopped — click X and restart');}}
    });
    if(!valid()){instance.stop();return;}capture.current=instance;
@@ -177,9 +177,9 @@ export function ErpAssistant(props){
  return <div className="erp-ai-widget fr35-voice-first fr36-assistant">
   {visible&&<section className="fr36-notice" aria-label="DFAB AI Assistant">
    <header><div className="fr36-status" role="status"><i className={mic?'ai-dot active':'ai-dot'}/><span>{phase}{mic?` · ${lang}`:""}</span></div><button className="fr36-close" aria-label="Stop conversation" onClick={()=>{stopMic();setVisible(false);setTyping(false);setHeard('');setResult(null);setError('');}}>×</button></header>
-   {mic&&<div className="fr38-mic-level"><span>FR43 · Automatic speech-end detection</span></div>}
+   {mic&&<div className="fr38-mic-level"><span>FR44 · Voice ready</span></div>}
    {heard&&<div className="ai-heard" aria-live="polite"><small>You said</small><p>{heard}</p></div>}
-   {result&&<div className="ai-answer" aria-live="polite"><small>Assistant</small><p>{result.spoken||result.text}</p></div>}
+   {result&&<div className="ai-answer" aria-live="polite"><small>Assistant</small><p>{result.localScreenData?result.text:result.spoken||result.text}</p></div>}
    {error&&<p className="ai-error" role="alert">{error}</p>}
    {typing&&<form onSubmit={submit}><input autoFocus aria-label="Type question" value={question} onChange={e=>setQuestion(e.target.value)} maxLength={2000} placeholder="Type your question…"/><button type="submit" disabled={!question.trim()}>Send</button></form>}
   </section>}

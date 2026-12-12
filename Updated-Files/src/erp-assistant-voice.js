@@ -98,8 +98,8 @@ export function openOriginalRecognition({onText,onError,onReady=()=>{},onSpeech=
 // FR43: adaptive end-of-utterance detection. Energy is only used to decide
 // when to send a recording, never to gate or attenuate the captured waveform.
 // The caller supplies elapsed milliseconds from a monotonic recording clock.
-export function createUtteranceDetector({silenceMs=700,minVoiceMs=90,maxSpeechMs=16000,maxIdleMs=12000}={}){
- let noise=null,calibration=[],onset=null,lastVoice=null,speechStart=null,previous=0,voicedMs=0;
+export function createUtteranceDetector({silenceMs=700,minVoiceMs=90,maxSpeechMs=45000,maxIdleMs=12000,initialNoise=null}={}){
+ let noise=Number.isFinite(initialNoise)?Math.max(.000008,initialNoise):null,calibration=[],onset=null,lastVoice=null,speechStart=null,previous=0,voicedMs=0;
  return (rms,peak,elapsed)=>{
   const time=Math.max(previous,Number(elapsed)||0),dt=Math.min(100,time-previous);previous=time;
   const level=Math.max(0,Number(rms)||0,(Number(peak)||0)*.18);
@@ -107,7 +107,7 @@ export function createUtteranceDetector({silenceMs=700,minVoiceMs=90,maxSpeechMs
   // recorder is already running, so this short calibration loses no audio.
   // Without calibration a steady fan could be misclassified as a long utterance.
   if(noise===null){
-   calibration.push(level);if(time<125&&calibration.length<5)return {kind:'waiting',level};
+   calibration.push(level);if(time<125&&calibration.length<5)return {kind:'waiting',level,noise};
    const measured=calibration.filter(v=>v>1e-8).sort((a,b)=>a-b);noise=Math.max(.000008,measured[Math.floor((measured.length-1)*.2)]||0);calibration=[];
   }
   // The absolute floor is far below the old PCM detector's loudness threshold.
@@ -117,23 +117,23 @@ export function createUtteranceDetector({silenceMs=700,minVoiceMs=90,maxSpeechMs
   if(speechStart===null){
    if(loud){if(onset===null){onset=time;voicedMs=0;}voicedMs+=dt;lastVoice=time;}
    else{if(onset!==null&&time-lastVoice>110){onset=null;voicedMs=0;}if(onset===null)noise=Math.max(.000008,noise+(level-noise)*(level<noise?.25:.07));}
-   if(onset!==null&&voicedMs>=minVoiceMs){speechStart=onset;return {kind:'speech',startMs:speechStart,level};}
-   if(onset===null&&time>=maxIdleMs)return {kind:'idle',level};
-   return {kind:'waiting',level};
+   if(onset!==null&&voicedMs>=minVoiceMs){speechStart=onset;return {kind:'speech',startMs:speechStart,level,noise};}
+   if(onset===null&&time>=maxIdleMs)return {kind:'idle',level,noise};
+   return {kind:'waiting',level,noise};
   }
   if(loud)lastVoice=time;
-  if(time-lastVoice>=silenceMs||time-speechStart>=maxSpeechMs)return {kind:'finish',startMs:speechStart,level,reason:time-lastVoice>=silenceMs?'silence':'maximum'};
-  return {kind:'speaking',startMs:speechStart,level};
+  if(time-lastVoice>=silenceMs||time-speechStart>=maxSpeechMs)return {kind:'finish',startMs:speechStart,level,noise,reason:time-lastVoice>=silenceMs?'silence':'maximum'};
+  return {kind:'speaking',startMs:speechStart,level,noise};
  };
 }
 
 // MediaRecorder captures the actual input (including the first word and short
 // pauses). An analyser determines end of speech without an 8-second wait.
 // A fixed window is retained ONLY when explicitly supplied by legacy callers.
-export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus=()=>{},onSpeech=()=>{},onLevel=()=>{},isBusy=()=>false,windowMs,speechEndMs=700,retryMs=75,mediaDevices=globalThis.navigator?.mediaDevices,Recorder=globalThis.MediaRecorder,AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext,now=()=>performance.now()}){
+export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus=()=>{},onSpeech=()=>{},onLevel=()=>{},isBusy=()=>false,windowMs,speechEndMs=700,maxSpeechMs=45000,retryMs=75,mediaDevices=globalThis.navigator?.mediaDevices,Recorder=globalThis.MediaRecorder,AudioContextClass=globalThis.AudioContext||globalThis.webkitAudioContext,now=()=>performance.now()}){
  if(!mediaDevices?.getUserMedia||!Recorder||!AudioContextClass)throw Error('Audio recording is unavailable. Use Chrome on localhost or HTTPS.');
  const fixedWindow=Number.isFinite(windowMs)&&windowMs>0;
- let closed=false,stream=null,recorder=null,timer=null,ctx=null,generation=0,source=null,splitter=null,sink=null,meters=[],resumeTimer=null;
+ let closed=false,stream=null,recorder=null,timer=null,ctx=null,generation=0,source=null,splitter=null,sink=null,meters=[],resumeTimer=null,learnedNoise=null;
  const clear=()=>{clearTimeout(timer);timer=null;};
  const releaseRecorder=()=>{const r=recorder;recorder=null;if(r){r.ondataavailable=r.onstop=r.onerror=r.onstart=null;if(r.state!=='inactive')try{r.stop();}catch{/* stopped */}}};
  const enable=value=>{for(const track of stream?.getAudioTracks()||[])track.enabled=value;};
@@ -145,9 +145,9 @@ export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus
   let buffer;try{buffer=await ctx.decodeAudioData(await blob.arrayBuffer());}catch(e){throw Error('Recorded audio could not be decoded: '+(e.message||'unsupported format'));}
   if(!buffer.length||!buffer.numberOfChannels)throw Error('Microphone returned an empty recording.');
   // Keep a pre-roll before the detected onset. Bound the upload to canonical
-  // 16 kHz PCM <= 18 s even when the microphone was idle before the question.
+  // 16 kHz PCM <= 48 s even when the microphone was idle before the question.
   const offset=Math.min(buffer.length-1,Math.max(0,Math.floor((offsetMs-400)*buffer.sampleRate/1000)));
-  const end=Math.min(buffer.length,offset+Math.floor(18*buffer.sampleRate));
+  const end=Math.min(buffer.length,offset+Math.floor(48*buffer.sampleRate));
   const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i).subarray(offset,end));
   let best=channels[0],bestPeak=0;for(const channel of channels){let peak=0;for(const value of channel)peak=Math.max(peak,Math.abs(value));if(peak>bestPeak){best=channel;bestPeak=peak;}}
   if(!bestPeak)throw Error('Microphone recorded digital silence. Check the selected Chrome input device.');
@@ -165,26 +165,26 @@ export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus
  function measure(){let rms=0,peak=0;for(const {node,frame} of meters){node.getFloatTimeDomainData(frame);let sum=0,p=0;for(const value of frame){sum+=value*value;p=Math.max(p,Math.abs(value));}rms=Math.max(rms,Math.sqrt(sum/frame.length));peak=Math.max(peak,p);}return {rms,peak};}
  function start(){if(closed||!stream)return;if(isBusy()){enable(false);schedule();return;}
   clear();const id=++generation;const live=()=>!closed&&id===generation;const chunks=[];
-  let startedAt=now(),speechOffset=0,disposition='send',levelAt=-100,heardSpeech=false,detector=createUtteranceDetector({silenceMs:speechEndMs});
+  let startedAt=now(),speechOffset=0,disposition='send',levelAt=-100,heardSpeech=false,detector=createUtteranceDetector({silenceMs:speechEndMs,maxSpeechMs,initialNoise:learnedNoise});
   try{
    enable(true);const mime=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4'].find(t=>Recorder.isTypeSupported?.(t));
    const r=new Recorder(stream,mime?{mimeType:mime}:undefined);recorder=r;
-   const finish=(reason='send')=>{if(!live()||r.state!=='recording')return;clear();disposition=reason;if(reason==='send')onStatus('Speech ended — recognizing…');try{r.stop();}catch(e){fail(e);}};
+   const finish=(reason='send')=>{if(!live()||r.state!=='recording')return;clear();disposition=reason;if(reason==='send')onStatus('Speech ended — recognizing…');else if(reason==='review')onStatus('Capturing long instruction…');try{r.stop();}catch(e){fail(e);}};
    const poll=()=>{if(!live()||r.state!=='recording')return;if(isBusy()){pause();return;}try{
     if(ctx.state!=='running')throw Error('Microphone audio analysis is suspended. Click X and restart the assistant.');
-    const elapsed=Math.max(0,now()-startedAt),{rms,peak}=measure(),event=detector(rms,peak,elapsed);
+    const elapsed=Math.max(0,now()-startedAt),{rms,peak}=measure(),event=detector(rms,peak,elapsed);if(Number.isFinite(event.noise)&&!heardSpeech&&event.kind==='waiting')learnedNoise=event.noise;
     if(elapsed-levelAt>=120){levelAt=elapsed;onLevel(event.level);}
     if(event.kind==='speech'){speechOffset=event.startMs;heardSpeech=true;onSpeech();}
-    if(event.kind==='finish'){if(event.reason==='maximum'){fail(Error('Voice instruction exceeded 16 seconds. Nothing was submitted. Click X and restart with a shorter instruction.'));return;}speechOffset=event.startMs;finish();return;}
+    if(event.kind==='finish'){speechOffset=event.startMs;finish(event.reason==='maximum'?'review':'send');return;}
     if(event.kind==='idle'){finish('idle');return;}
     // A malformed/nonadvancing detector must not allow unbounded recording.
-    if(elapsed>30000){if(heardSpeech)fail(Error('Speech did not end clearly. Nothing was submitted. Click X and restart.'));else finish('idle');return;}
+    if(elapsed>maxSpeechMs+15000){finish(heardSpeech?'review':'idle');return;}
     timer=setTimeout(poll,25);
    }catch(e){fail(e);}};
    r.ondataavailable=e=>{if(live()&&e.data?.size)chunks.push(e.data);};
    r.onerror=e=>{if(live())fail(Error('Microphone recording failed: '+(e.error?.message||'unknown recorder error')));};
    r.onstart=()=>{if(live()){startedAt=now();onReady();if(fixedWindow)timer=setTimeout(()=>finish(),windowMs);else timer=setTimeout(poll,25);}};
-   r.onstop=async()=>{if(!live())return;clear();recorder=null;if(disposition==='idle'){schedule(0);return;}enable(false);onStatus('Decoding microphone recording…');try{if(!chunks.length)throw Error('No microphone audio was recorded.');const audio=await decode(new Blob(chunks,{type:r.mimeType||chunks[0].type}),speechOffset);if(!live())return;onAudio(audio);schedule();}catch(e){if(live())fail(e);}};
+   r.onstop=async()=>{if(!live())return;clear();recorder=null;if(disposition==='idle'){schedule(0);return;}enable(false);onStatus('Decoding microphone recording…');try{if(!chunks.length)throw Error('No microphone audio was recorded.');const audio=await decode(new Blob(chunks,{type:r.mimeType||chunks[0].type}),speechOffset);if(!live())return;onAudio(audio,{requiresReview:disposition==='review'});schedule();}catch(e){if(live())fail(e);}};
    r.start();
   }catch(e){fail(e);}
  }
@@ -193,4 +193,11 @@ export function openRecordedRecognition({onAudio,onError,onReady=()=>{},onStatus
   if(!fixedWindow){await Promise.race([resumed,new Promise((_,reject)=>{resumeTimer=setTimeout(()=>reject(Error('Microphone audio analysis did not start. Click X and allow microphone access.')),3000);})]);clearTimeout(resumeTimer);if(closed)return;if(ctx.state!=='running')throw Error('Microphone audio analysis is suspended. Click X and restart.');setupMeters();}
   if(closed)return;start();}catch(e){fail(e);}})();}catch(e){queueMicrotask(()=>fail(e));}
  return {stop,pause};
+}
+
+// Explicit wake phrase. Allow spaces/hyphens between spoken DFAB letters,
+// but not a substring of a longer word or an unrelated utterance.
+export function extractWakeCommand(text){
+ const match=String(text||'').trim().match(/^hey[\s,]+d[\s-]*f[\s-]*a[\s-]*b(?=$|[\s,.!?:;—-])/i);
+ if(!match)return null;return {command:String(text).trim().slice(match[0].length).replace(/^[\s,.!?:;—-]+/,'').trim()};
 }
