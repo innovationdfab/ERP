@@ -18,7 +18,7 @@ test('FR45 named company and header commands parse locally without guessing valu
  assert.deepEqual(parseScreen('click pending button'),{operation:'shell',target:'pending'});
  assert.deepEqual(parseScreen('close pending tasks'),{operation:'shell',target:'close_pending'});
  assert.deepEqual(parseScreen('read this page'),{operation:'read'});
- assert.equal(parseScreen('open 3rd row'),null); // numeric row remains routed to workspace handler
+ assert.deepEqual(parseScreen('open 3rd row'),{operation:'row_open',row:3,position:true}); // ordinal means third visible row
  assert.throws(()=>validateScreenPlan({operation:'shell',target:'logout'}),/Unknown/);
  assert.throws(()=>validateScreenPlan({operation:'open_named_row',term:''}),/Specify/);
 });
@@ -49,5 +49,5 @@ test('FR45 expanded audio validation accepts 25 seconds only under the new bound
 });
 test('FR51 native wake standby preserves stop, permissions and private history guards',()=>{
  const ui=read('src/erp-assistant.jsx');assert.doesNotMatch(ui,/createWakeBuffer|wakeOnlyRef|startMic\('standby'\)/);assert.match(ui,/function toggleAssistant\(\).*if\(visible\)closeChat\(\)/);assert.match(ui,/capture.current\?\.stop\(\)/);assert.match(ui,/micEpoch.current\+\+/);
- assert.doesNotMatch(ui,/voice_probe/);assert.match(ui,/if\(!localView\)await api.refresh\(\)/);assert.match(ui,/erp_assistant_delete_all/);
+ assert.doesNotMatch(ui,/voice_probe/);assert.match(ui,/if\(!localView\)await api.refresh\(\)/);assert.doesNotMatch(ui,/erp_assistant_delete_all|erp_assistant_save|AssistantHistory/);
 });

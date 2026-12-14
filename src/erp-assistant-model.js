@@ -1,6 +1,5 @@
 import {validateControl} from './erp-assistant-control.js';
 import {validateScreenPlan} from './erp-assistant-screen.js';
-export const HISTORY_PAGE='AI Assistant History';
 const norm=s=>String(s??'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 // Resolve common dated existence questions against actual transaction/master
 // routes, never report titles or the page currently displayed.
@@ -30,6 +29,19 @@ export function localPlan(question,pages,previous=''){
  if(!target)return null;
  if(!/\b(open|navigate|go to|show|list|count|how many|number of|total|value|amount)\b/.test(q))return null;
  const action=/\b(open|navigate|go to)\b/.test(q)?'navigate':/\b(how many|count|number of)\b/.test(q)?'count':/\b(total|value|amount)\b/.test(q)?'total':'list';
+ // A mentioned page is not necessarily the destination (e.g. 'Why did
+ // you open Purchase Orders?' or 'Open a record from Purchase Orders').
+ // Only resolve an unambiguous, explicit destination locally; otherwise
+ // let the search-first resolver or a confirmed AI suggestion handle it.
+ if(action==='navigate'){
+  const direct=q.match(/^(?:please )?(?:(?:can|could|would) you )?(?:open(?: up)?|navigate(?: to)?|go to) (?:the )?(.+)$/);
+  if(!direct)return null;
+  const name=direct[1].replace(/ (?:please|boss)$/,'').replace(/ (?:today|yesterday|this month|last month)$/,'').replace(/ (?:page|screen|register)$/,'');
+  const stripped=name.replace(/^(?:pending|approved|completed) /,'');
+  const matches=[...new Set(candidates.filter(([a])=>a===direct[1]||a===name||a===stripped).map(([,p])=>p))];
+  if(matches.length!==1||matches[0]!==page)return null;
+ }
+
  // Don't silently drop explicit company/product/record scope. The model can
  // resolve complex qualifications, but simple 'for ABB' filters are local.
  const original=String(question).trim().replace(/[?.!]+$/,'');
@@ -55,6 +67,43 @@ export async function unpackHistory(value){const bytes=Uint8Array.from(atob(valu
 export function selectTasks(rows,plan,today){return selectRows(rows,{...plan,status:"",term:""},today);}
 
 // FR35: deterministic greetings and inbox do not consume external AI quota.
+// Small talk stays local; product facts always come from the authorized master.
+export function everydayReply(question){
+ const q=norm(question).replace(/^(?:hey |hello )?dfab /,'').replace(/ (?:boss|bro|assistant|dfab|sir)$/,'').trim();
+ if(/^(?:gm|g m|good morning|morning)$/.test(q))return 'Good morning! How can I help, boss?';
+ if(/^(?:ga|g a|good afternoon|afternoon)$/.test(q))return 'Good afternoon, boss!';
+ if(/^(?:ge|g e|good evening|evening|gevning|g evening)$/.test(q))return 'Good evening, boss!';
+ if(/^(?:hi|hey|hello)$/.test(q))return 'Hello! How can I help, boss?';
+ if(/^(?:how are you(?: doing)?|how is it going|are you there|are you ready)$/.test(q))return 'Ready to help, boss.';
+ if(/^(?:thank you(?: very much)?|thanks(?: a lot)?|great|well done|nice work)$/.test(q))return 'You’re welcome, boss.';
+ if(/^(?:who are you|what is your name|what can you do|help|help me)$/.test(q))return 'I’m the DFAB assistant, boss. Ask me about ERP records, product codes, workflows, screen controls or public web search.';
+ return null;
+}
+export function productQuestion(question){
+ const q=String(question??'').trim().replace(/[?!]+$/,'').replace(/\.$/,'').replace(/^(?:please |(?:can|could|would) you )/i,'').trim();
+ if(/\b(?:change|update|delete|approve|create|save|set|edit|write)\b/i.test(q))return null;
+ const patterns=[/^(?:what (?:is|are)(?: the)?|tell me(?: the)?|give me(?: the)?|show(?: me)?(?: the)?|find(?: the)?|get(?: me)?(?: the)?|check(?: the)?|do we have)\s+(?:dfab )?(product codes?|item codes?|products?|items?|product details|hsn code|stock uom|product status)\s+(?:of |for |matching |with )?(.+)$/i,/^(?:what is|tell me|give me|show me|find|check)\s+(?:the )?(.+?)\s+(product code|item code|hsn code|stock uom|product status|product details)$/i,/^(?:product codes?|item codes?)\s+(?:of |for )(.+)$/i];
+ let m=q.match(patterns[0]);let field=m?.[1],term=m?.[2];if(!m&&(m=q.match(patterns[1]))){term=m[1];field=m[2];}if(!m&&(m=q.match(patterns[2]))){term=m[1];field='product code';}
+ if(!m||!term||term.length>150||/^(?:all|the|a|an|master|list|today|yesterday|this page)$/i.test(term)||/\b(?:on google|online|on the web|internet)\b/i.test(term))return null;
+ return {term:term.trim(),field:/hsn/i.test(field)?'hsn':/uom/i.test(field)?'uom':/status/i.test(field)?'status':/details/i.test(field)?'details':'code'};
+}
+// Match explicit grade notation without treating 316L as 316 or 1316 as 316.
+export function productMatches(rows,term){
+ const q=norm(term);if(!q)return [];
+ const grade=q.match(/^(?:(?:ss|aisi|stainless steel) ?)?(304l?|316l?|310s?|321|duplex)$/i);
+ const normalized=v=>norm(v).replace(/\b(ss|aisi|stainless steel) ?(\d{3}[a-z]?)\b/g,'$2');
+ const needle=grade?grade[1]:q;
+ return rows.filter(r=>{if(!r?.reference)return false;const fields=[r.reference,r.party,r.searchText];return fields.some(v=>grade?normalized(v).split(' ').includes(needle):norm(v)===q||(' '+norm(v)+' ').includes(' '+q+' '));});
+}
+export function productAnswer(rows,query){
+ const matches=productMatches(rows,query.term);const fieldLabels={hsn:'HSN',uom:'Stock UOM',status:'Status'};
+ const line=r=>{const value=fieldLabels[query.field]?` — ${fieldLabels[query.field]}: ${r.productFields?.[query.field]||'Not recorded'}`:query.field==='details'?Object.entries(fieldLabels).map(([k,label])=>` — ${label}: ${r.productFields?.[k]||'Not recorded'}`).join(''):'';return `${r.reference}${r.party?' — '+r.party:''}${value}`;};
+ if(!matches.length)return {text:`No matching product in the accessible DFAB Product Master for ${query.term}, boss.`,spoken:`No matching product found for ${query.term}, boss.`,matches};
+ const shown=matches.slice(0,10);return {text:`DFAB Product Master: ${matches.length} match${matches.length===1?'':'es'} for ${query.term}.\n${shown.map((r,i)=>`${i+1}. ${line(r)}`).join('\n')}${matches.length>shown.length?'\nShowing first 10; narrow by size or description.':''}`,spoken:matches.length===1?line(matches[0]):`Found ${matches.length} products, boss. ${matches.length>10?'Narrow by size or description.':'The codes are on screen.'}`,matches};
+}
+export function publicQuestion(question){
+ const q=String(question??'').trim();const m=q.match(/^(?:(?:please |(?:can|could|would) you )?(?:search (?:the )?(?:web|internet)|google search|search (?:on )?google|google|look up online|look online)(?: for)?\s+(.+)|(?:please |(?:can|could|would) you )?(?:look up|find|check|search)\s+(.+?)\s+(?:online|on google|on the web|on the internet))[?!]*$/i);return (m?.[1]||m?.[2]||'').trim();
+}
 export function localConversation(question,pages){
  const q=norm(question);
  if(/^(hi|hey|hello|good morning|good afternoon|good evening)( assistant| bro)?$/.test(q))return {action:'chat',text:q.startsWith('good')?`${q.split(' ').slice(0,2).join(' ').replace(/^./,c=>c.toUpperCase())}! How can I help you with the ERP?`:'Hello! How can I help you with the ERP?',locale:'en-IN'};
@@ -78,4 +127,80 @@ export function validateExtendedPlan(p,pages){
  if(p.action==='draft'){if(!pages.includes(p.page)||!p.draft||typeof p.draft!=='object'||Array.isArray(p.draft)||JSON.stringify(p.draft).length>18000)throw Error('This draft request is invalid or unavailable for your role.');return {action:'draft',page:p.page,draft:p.draft,locale};}
  if(p.action==='unsupported')throw Error('I cannot safely perform this request. Try a specific ERP page, record reference, count, or draft instruction.');
  return {...validatePlan(p,pages),locale};
+}
+
+// Carry only a verified read plan, never a write action or invented record data.
+export function followupReadPlan(question,last,readablePages){
+ if(!last||!['count','list','total'].includes(last.action)||!readablePages.includes(last.page))return null;
+ const q=norm(question);
+ const m=q.match(/^(?:(?:and|what about|how about|same for) )?(today|yesterday|this month|last month|all dates)$/);
+ if(m)return {...last,date:({'this month':'month','last month':'last_month','all dates':'all'})[m[1]]||m[1]};
+ if(/^(?:show|list|read) (?:them|those|these|the matching records)$/.test(q))return {...last,action:'list'};
+ if(/^(?:how many(?: are there)?|count (?:them|those|these|the matching records))$/.test(q))return {...last,action:'count'};
+ if(/^(?:what is the total(?: amount| value)?|total (?:amount|value)(?: of (?:those|them))?)$/.test(q))return {...last,action:'total'};
+ return null;
+}
+// Cross-module summary from the authorized transaction registry, not model guesses.
+export function transactionOverviewPlan(question,knowledge,readablePages){
+ const q=norm(question);const m=q.match(/^(?:(?:give me|show me|show|give|read) (?:an? |the )?)?(?:(today|yesterday|this month|last month) s? )?(?:erp |transaction |transactions )?(?:overview|summary|activity summary|transaction summary|transactions summary)(?: (?:for )?(today|yesterday|this month|last month))?$/);
+ if(!m)return null;const date=({'this month':'month','last month':'last_month'})[m[1]||m[2]]||m[1]||m[2]||'all';
+ const pages=(knowledge?.entries||[]).filter(e=>e.fields?.length&&e.sections?.includes('Workflow')&&readablePages.includes(e.page)).map(e=>e.page);
+ return pages.length?{date,pages:[...new Set(pages)]}:null;
+}
+export function summarizeTransactions(plan,readRows,today){
+ const counts=[],unavailable=[];for(const page of plan.pages){try{const rows=readRows(page);if(!Array.isArray(rows))throw Error('Invalid data');const matching=selectRows(rows,{date:plan.date,status:'',term:''},today);counts.push({page,count:matching.length,undated:plan.date==='all'?0:rows.filter(r=>!r.date).length});}catch{unavailable.push(page);}}
+ const total=counts.reduce((n,r)=>n+r.count,0),undated=counts.reduce((n,r)=>n+r.undated,0);
+ const title=`ERP transaction summary (${plan.date==='all'?'all saved dates':plan.date.replace('_',' ')}): ${total} matching records across ${counts.length} readable modules.`;
+ return {text:[title,...counts.map(r=>`${r.page}: ${r.count}`),...(undated?[`${undated} undated records excluded.`]:[]),...(unavailable.length?[`Could not read: ${unavailable.join(', ')}. These modules are excluded, not counted as zero.`]:[])].join('\n'),spoken:title+(unavailable.length?' Some modules could not be read.':'')+' Details are on screen.',localScreenData:true,failed:!counts.length};
+}
+
+// Explicit, read-only contextual intents. No fuzzy writes or permission escalation.
+const scopeNormalize=s=>String(s??'').trim().toLowerCase().replace(/[?.!]+$/,'').replace(/\s+/g,' ');
+export function contextualRead(question,page,readablePages=[]){
+ if(!readablePages.includes(page))return null;
+ const q=scopeNormalize(question).replace(/^(?:(?:please|can you|could you|would you) )+/,'');
+ const m=q.match(/^(how many|count|show|list|read|what is the total|total)(?: me)?(?: (?:the|all))?(?: (pending|approved|completed))? (?:records|entries|documents|transactions)(?: (?:on|in|from) (?:this|the current) (?:page|register|section))?(?: (today|yesterday|this month|last month))?$/);
+ if(!m)return null;
+ return {action:/^(how many|count)$/.test(m[1])?'count':/total/.test(m[1])?'total':'list',page,status:m[2]||'',date:({'this month':'month','last month':'last_month'})[m[3]]||m[3]||'all',term:''};
+}
+export function accessInventory(question,{pages=[],readablePages=[],draftPages=[],canView=()=>false}={}){
+ const q=scopeNormalize(question).replace(/^(?:(?:please|can you|could you) )+/,'');
+ if(!/^(?:what (?:pages|modules|data) can (?:you|i) access|what can you access|show(?: me)? (?:all )?(?:accessible|available|permitted) (?:pages|modules|data sources)|list (?:all )?(?:accessible|available|permitted) (?:pages|modules|data sources))$/.test(q))return null;
+ const allowed=[...new Set(pages)].filter(canView),read=allowed.filter(p=>readablePages.includes(p)),screen=allowed.filter(p=>!readablePages.includes(p)),draft=allowed.filter(p=>draftPages.includes(p));
+ return {text:[`${allowed.length} accessible ERP pages.`, `Direct register queries (${read.length}): ${read.join(', ')||'None'}.`, `Screen-based access (${screen.length}): ${screen.join(', ')||'None'}.`, `Draft creation (${draft.length}): ${draft.join(', ')||'None'}.`, ...(allowed.includes('WorkCenter/Machine Master')?['Additional direct queries: workcenters and machines.']:[]),...(allowed.includes('Quality Master')?['Additional direct queries: quality materials, WPS and electrodes.']:[]),'Administration, security and confidential controls require manual operation. All actions remain subject to ERP permissions and existing validation.'].join('\n'),spoken:`You can access ${allowed.length} ERP pages. The full list is on screen.`,localScreenData:true};
+}
+
+// Additional live master readers use only these existing ERP storage mappings.
+// They are read-only and stay separate from register navigation because some
+// master records have composite identities or are displayed in nested panels.
+const masterSources=Object.freeze({
+ workcenters:{page:'WorkCenter/Machine Master',key:'dfab-live-workcenters',label:'workcenters'},
+ machines:{page:'WorkCenter/Machine Master',key:'dfab-live-machines',label:'machines'},
+ materials:{page:'Quality Master',key:'dfab-live-quality-materials',label:'quality materials'},
+ wps:{page:'Quality Master',key:'dfab-live-quality-wps',label:'WPS records'},
+ electrodes:{page:'Quality Master',key:'dfab-live-quality-electrodes',label:'electrodes'}
+});
+export function masterSource(kind){return Object.hasOwn(masterSources,kind)?masterSources[kind]:null;}
+export function masterDataPlan(question){
+ const m=String(question??'').trim().replace(/[?!]+$/,'').match(/^(?:(?:please|can you|could you|would you)\s+)*(how many|count|list|show|read|find|check)(?: me)?(?: (?:the|all))?\s+(work ?centers?|machines?|quality materials?|wps(?: records?)?|electrodes?)(?:(?: (?:in|for|under|matching|named|with code))?\s+(.+?))?\s*$/i);
+ if(!m)return null;
+ const key=norm(m[2]).replace(/ /g,'');const kind=/^workcenters?$/.test(key)?'workcenters':/^machines?$/.test(key)?'machines':/^qualitymaterials?$/.test(key)?'materials':/^wps/.test(key)?'wps':'electrodes';
+ const term=(m[3]||'').trim().replace(/[.]$/,'');
+ if(term.length>150||/\b(?:then|and|or|except|before|after|today|yesterday|month|year|delete|approve|edit|save|create|remove|password|token|secret|api key|account number|ifsc|permission)\b/i.test(term)||/^(?:page|screen|menu|module|section|tab|button)$/i.test(term))return null;
+ return {kind,page:masterSources[kind].page,action:/^(?:how many|count)$/i.test(m[1])?'count':'list',term};
+}
+export function masterDataAnswer(plan,rows){
+ const source=masterSource(plan.kind);if(!source||!Array.isArray(rows))throw Error('Master data is unavailable.');
+ const safe=v=>typeof v==='string'||typeof v==='number'?String(v).trim().slice(0,180):'';
+ const entries=rows.flatMap(r=>{
+  if(plan.kind==='materials')return typeof r==='string'&&safe(r)?[{name:safe(r),fields:[]}]:[];
+  if(!r||typeof r!=='object'||Array.isArray(r))return [];
+  const name=safe(r.name);if(!name)return [];
+  const keys=plan.kind==='workcenters'?[['Location','location']]:plan.kind==='machines'?[['Code','code'],['Workcenter','workcenter'],['Make','make'],['Model','model'],['Cost per hour','cost'],['Maintenance due','maintenanceDue']]:plan.kind==='wps'?[['Material','material']]:[['Material','material'],['WPS','wps']];
+  return [{name,fields:keys.map(([label,key])=>[label,safe(r[key])]).filter(([,v])=>v)}];
+ });
+ const term=norm(plan.term||'');const matches=entries.filter(r=>!term||norm([r.name,...r.fields.map(([,v])=>v)].join(' ')).includes(term));
+ const title=`${source.label}: ${matches.length} matching records${plan.term?' for '+plan.term:''}.`;
+ const lines=plan.action==='count'?[]:matches.slice(0,20).map((r,i)=>`${i+1}. ${r.name}${r.fields.length?' — '+r.fields.map(([k,v])=>`${k}: ${v}`).join(' · '):''}`);
+ return {text:[title,...lines,...(plan.action!=='count'&&matches.length>20?['Showing first 20. Narrow your search to view more matching records.']:[])].join('\n'),spoken:title+(lines.length?' Details are on screen.':''),localScreenData:true,count:matches.length,page:source.page};
 }

@@ -8,14 +8,31 @@ let nextId = 0;
 const pending = [];
 const listeners = new Set();
 const notify = () => { for (const listener of listeners) listener(); };
-function enqueue(message, type) {
+function enqueue(message, type, assistantOwner=null) {
   return new Promise(resolve => {
-    pending.push({ id: ++nextId, message: String(message ?? ''), type, resolve });
+    pending.push({ id: ++nextId, message: String(message ?? ''), type, resolve, assistantOwner });
     notify();
   });
 }
 export function showNotice(message) { return enqueue(message, 'notice'); }
-export function askConfirmation(message) { return enqueue(message, 'confirm'); }
+export function askConfirmation(message, {assistantOwner=null}={}) { return enqueue(message, 'confirm', assistantOwner); }
+// Only the owner of an active ordinary confirmation may resolve it. Never
+// accept a manually opened dialog or typed/destructive confirmation by voice.
+export function assistantConfirmation(owner) {
+  const entry=pending[0];
+  return owner&&entry?.type==='confirm'&&entry.assistantOwner===owner?{id:entry.id,message:entry.message}:null;
+}
+export function answerAssistantConfirmation(owner,id,answer) {
+  const entry=assistantConfirmation(owner);
+  if(!entry||entry.id!==id||typeof answer!=='boolean')return false;
+  const active=pending.shift();active.resolve(answer);notify();return true;
+}
+export function cancelAssistantConfirmations(owner) {
+  if(!owner)return;
+  let changed=false;
+  for(let i=pending.length-1;i>=0;i--){if(pending[i].assistantOwner===owner){const [entry]=pending.splice(i,1);entry.resolve(false);changed=true;}}
+  if(changed)notify();
+}
 export function askTypedConfirmation(message,requiredText) { return new Promise(resolve=>{pending.push({id:++nextId,message:String(message||''),type:'typed',requiredText:String(requiredText||''),resolve});notify();}); }
 export function InAppDialogHost() {
   const [active, setActive] = useState(null);
@@ -29,8 +46,8 @@ export function InAppDialogHost() {
   }, []);
   useEffect(() => { setTypedValue('');if (active) buttonRef.current?.focus(); }, [active]);
   const settle = answer => {
-    if (!active) return;
-    if (pending[0]?.id === active.id) pending.shift();
+    if (!active || pending[0]?.id !== active.id) return;
+    pending.shift();
     active.resolve(answer);
     notify();
   };

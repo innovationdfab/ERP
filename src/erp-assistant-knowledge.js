@@ -25,6 +25,8 @@ export function knowledgeNavigation(question,knowledge){
 }
 export function knowledgeReply(question,knowledge,currentPage,live={}){
  if(!knowledge?.entries?.length)return null;const q=String(question).trim().replace(/[?.!]+$/,'');
+ if(/^(?:which|what) (?:table |list )?page (?:am i|are we) on$/i.test(q)||/^(?:what is|show) (?:the )?current page(?: number)?$/i.test(q))return live.pagination?.current!=null?`You are on ${currentPage}, table page ${live.pagination.current}${live.pagination.total!=null?' of '+live.pagination.total:''}.`:`You are on ${currentPage}.`;
+ if(/^(?:how many (?:table |list )?pages (?:are there|do we have)|how many pages)$/i.test(q)&&live.pagination?.total!=null)return `This table has ${live.pagination.total} pages. You are on page ${live.pagination.current??'unknown'}.`;
  if(/^(?:what (?:erp )?(?:pages|modules|sections) (?:can i access|are available)|(?:list|show) (?:available|accessible) (?:erp )?(?:pages|modules|sections))$/i.test(q))return `You can access ${knowledge.entries.length} ERP pages.\n${knowledge.entries.map(e=>e.paths[0]||e.page).join('\n')}`;
  if(/^(?:explain|show|describe|what is) (?:the )?(?:(?:full|complete|overall) )?(?:erp |manufacturing )?workflow$/i.test(q))return knowledge.flows.length?knowledge.flows.map(l=>`${l.label}: ${l.steps.map(s=>s||'[restricted stage]').join(' → ')}`).join('\n')+'\nThese are configured guide stages, not the status of any live record. Actual transitions depend on the document, approvals and validation.':null;
  if(/^(?:(?:what (?:are the )?|list |show )(?:tabs|sections|fields|buttons|controls)(?: (?:are )?(?:on|in) (?:this|the current) (?:page|screen))?|what (?:can i do|is available) (?:on|in) this (?:page|screen))$/i.test(q)&&knowledge.entries.some(e=>e.page===currentPage)){
@@ -49,12 +51,14 @@ export function knowledgeReply(question,knowledge,currentPage,live={}){
  }
  return null;
 }
-export function knowledgeContext(knowledge,currentPage,question=''){
+export function knowledgeContext(knowledge,currentPage,question='',menuContext=''){
  if(!knowledge?.entries)return null;
  const q=norm(question);const relevant=knowledge.entries.filter(e=>e.page===currentPage||labels(e).some(label=>label.length>=3&&` ${q} `.includes(` ${label} `))).sort((a,b)=>Number(b.page===currentPage)-Number(a.page===currentPage)).slice(0,5);
- const context={navigation:knowledge.entries.map(e=>({page:e.page,paths:e.paths})),details:relevant,flows:knowledge.flows};
+ const context={navigation:knowledge.entries.map(e=>({page:e.page,paths:e.paths})),details:relevant,flows:knowledge.flows,menu_context:menuContext,groups:knowledge.groups||[]};
  // Keep request bounded even when new modules are added. Prioritize current page.
  while(JSON.stringify(context).length>19500&&context.navigation.length)context.navigation.pop();
  while(JSON.stringify(context).length>19500&&context.details.length>1)context.details.pop();
+ while(JSON.stringify(context).length>19500&&context.groups.length)context.groups=context.groups.slice(0,-1);
+ while(JSON.stringify(context).length>19500&&context.details.length)context.details.pop();
  return context;
 }

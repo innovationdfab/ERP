@@ -23,7 +23,7 @@ test('FR46 steady startup room noise still does not upload a recording',()=>{
  const detector=createUtteranceDetector();const events=[];for(let t=25;t<=12000;t+=25)events.push(detector(.003,.003,t));assert.equal(events.some(e=>e.kind==='speech'||e.kind==='finish'),false);assert.equal(events.at(-1).kind,'idle');
 });
 test('FR47 keeps recorder paused while interpreting or speaking and removes wake queue from runtime',()=>{
- assert.match(ui,/isBusy:\(\)=>speaking.current\|\|processing.current/);assert.doesNotMatch(ui,/wakeCheck|wakeOnlyRef/);assert.match(ui,/if\(!valid\(\)\|\|!micEnabled.current\)return/);assert.match(ui,/function stopMic\(cancel=true\)\{[^\n]*micEpoch.current\+\+/);assert.match(ui,/if\(valid\(\)&&current\(id\)\)void run/);
+ assert.match(ui,/isBusy:\(\)=>speaking.current\|\|processing.current/);assert.doesNotMatch(ui,/wakeCheck|wakeOnlyRef/);assert.match(ui,/if\(!valid\(\)\|\|!micEnabled.current\)return/);assert.match(ui,/function stopMic\(cancel=true,clearSession=true\)\{[^\n]*micEpoch.current\+\+/);assert.match(ui,/function dispatchTurn\(q,source\)[\s\S]*?const id=\+\+seq\.current;[\s\S]*?void run\(\{text:q,source,id\}\)/);
 });
 
 test('FR49 detects quiet speech below the old absolute gate without sending idle noise',()=>{const d=createUtteranceDetector({silenceMs:450}),events=[];for(let t=25;t<=1200;t+=25){const level=t>=300&&t<=750?.000035:.000009;events.push({t,...d(level,level,t)});}assert.equal(events.find(e=>e.kind==='speech')?.startMs,300);assert.equal(events.find(e=>e.kind==='finish')?.t,1200);});

@@ -1,3 +1,4 @@
+import {parseRowReference} from './erp-assistant-control.js';
 // FR44: screen-scoped controls. Models never supply selectors, scripts or URLs.
 // Existing React controls remain the only path for changes; role checks and
 // explicit confirmation protect business writes. No direct database access.
@@ -11,7 +12,7 @@ const lineAddButton=/^add (?:process|operation|line|item|product line)$/i;
 const editButton=/^(?:edit|open sheet)(?:\s+(?:record|product|customer|vendor|prospect|details|process|workcenter))?$/i;
 const saveButton=/^save(?: as draft| draft| product| customer| vendor| prospect| group| uom| type| category| instrument| department| quality| process| machine| remark| hsn| route card| bom| changes)?$/i;
 const filterField=/\b(search|filter|from|to|series|date range|entries|select type|select group|rows|select customer|select vendor|select status|show entries)\b/i;
-const boundary=/^(?:open|select|choose|scroll|click|press|tap|type|focus|print|set|enter|change|fill|edit|save|approve|read|show|go to|back to|add|create|find|check|navigate|expand|move to|close|cancel|next|previous|back|search|clear|reset|switch|go back|stop listening)\b/i;
+const boundary=/^(?:open|select|choose|scroll|click|press|tap|type|focus|print|set|enter|change|fill|edit|save|approve|read|show|go to|back to|add|create|find|check|navigate|expand|move to|close|cancel|next|previous|back|search|clear|reset|switch|go back|continue|proceed|move forward|stop listening)\b/i;
 export function splitScreenSteps(text){
  // Preserve quoted business values, including commas and the word "then".
  const s=String(text).trim();const parts=[];let start=0,quoted=false;
@@ -37,23 +38,31 @@ const unquote=s=>s.trim().replace(/^"([\s\S]*)"$/,'$1');
 // FR55: explicit list navigation and search commands, never fuzzy-match user values.
 const spokenPageNumbers=Object.fromEntries(['one first','two second','three third','four fourth','five fifth','six sixth','seven seventh','eight eighth','nine ninth','ten tenth','eleven eleventh','twelve twelfth','thirteen thirteenth','fourteen fourteenth','fifteen fifteenth','sixteen sixteenth','seventeen seventeenth','eighteen eighteenth','nineteen nineteenth','twenty twentieth'].flatMap((pair,i)=>pair.split(' ').map(word=>[word,i+1])));
 export function parseListCommand(text){
- const raw=String(text).trim().replace(/^(?:please\s+|(?:can|could|would) you\s+)/i,'');const q=raw.replace(/[.!?]+$/,'');
- const relative=q.match(/^(?:(?:move|go|navigate|switch)(?: to)? (?:the )?|(?:open|click|select|press) (?:the )?)?(next|previous|prev) (?:page|table page)$/i)||q.match(/^(next|previous|prev)$/i);
+ const raw=String(text).trim().replace(/^(?:(?:please\s+|(?:can|could|would) you\s+|i (?:want|would like) you to\s+))+/i,'');const q=raw.replace(/[.!?]+$/,'').replace(/\s+please$/i,'').replace(/\s+(?:in|on|of) (?:the |this |current )?(?:list|table|register)(?: area| view| section)?$/i,'');
+ const relative=q.match(/^(?:(?:move|go|navigate|switch)(?: to)? (?:the )?|(?:open|click|select|press) (?:the )?)?(next|previous|prev) (?:page|table page)$/i)||q.match(/^(next|previous|prev)$/i)||q.match(/^(?:take|bring) me to (?:the )?(next|previous|prev) page$/i);
  if(relative)return {operation:'paginate',direction:relative[1].toLowerCase()==='next'?'next':'previous'};
- const numbered=q.match(/^(?:(?:move|go|navigate|switch)(?: to)?|open|click|select|show) (?:the )?page (?:number )?(\d+|[a-z]+)$/i)||q.match(/^page (?:number )?(\d+|[a-z]+)$/i)||q.match(/^(?:(?:move|go|navigate|switch)(?: to)?|open|click|select|show) (?:the )?(\d+(?:st|nd|rd|th)?|[a-z]+) page$/i);
+ const numbered=q.match(/^(?:(?:move|go|navigate|switch)(?: to)?|open|click|select|show) (?:the )?page (?:number )?(\d+|[a-z]+)$/i)||q.match(/^page (?:number )?(\d+|[a-z]+)$/i)||q.match(/^(?:(?:move|go|navigate|switch)(?: to)?|open|click|select|show|take me to) (?:the )?(\d+(?:st|nd|rd|th)?|[a-z]+) page$/i)||q.match(/^(?:the )?(\d+(?:st|nd|rd|th)?|[a-z]+) page$/i)||q.match(/^(?:take|bring) me to (?:the )?page (?:number )?(\d+|[a-z]+)$/i);
  if(numbered){const word=numbered[1].toLowerCase(),n=/^\d/.test(word)?Number.parseInt(word,10):spokenPageNumbers[word];if(Number.isInteger(n))return {operation:'paginate',pageNumber:n};}
  if(/^(?:clear|reset|remove|close) (?:the )?search(?: (?:field|box|filter))?$/i.test(q))return {operation:'search_screen',value:''};
  if(/^(?:search|search for|(?:open|focus|click) (?:the )?(?:search|search box|search field|search button))$/i.test(q))return {operation:'search_screen',focus:true};
  const typed=raw.match(/^type\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?search(?:\s+(?:box|field|input))?[.!?]*$/i);if(typed)return {operation:'search_screen',value:unquote(typed[1])};
+ const inTable=raw.match(/^(?:find|look for|search for)\s+(.+?)\s+(?:in|on) (?:this|the current|the) (?:page|table|list|register)(?: area| view)?[.!?]*$/i);if(inTable)return {operation:'search_screen',value:unquote(inTable[1])};
  const search=raw.match(/^search(?: (?:this|the|current) (?:page|table|list))?(?: for)?\s+(.+)$/i);
  if(search&&!/^(?:google|(?:the )?(?:web|internet)|(?:the )?entire erp|everywhere|all (?:erp|pages))\b/i.test(search[1]))return {operation:'search_screen',value:unquote(search[1])};
  if(/^(?:(?:click|press|tap) (?:the )?)?(?:close|cancel|back|go back)(?: (?:this|the|current|it|that))?(?: (?:page|form|document|record|dialog|window|panel|popup|pop up|drawer|sheet|report|fetch|button))?$/i.test(q)||/^back to (?:the )?(?:list|records|register|inbox|reports)$/i.test(q))return {operation:'close_screen',label:q};
  return null;
 }
-export function parseScreen(text){const q=String(text).trim().replace(/^(?:please\s+|(?:can|could|would) you\s+)/i,'');
+export function parseScreen(text){const q=String(text).trim().replace(/^(?:(?:please\s+|(?:can|could|would) you\s+|i (?:want|would like) you to\s+))+/i,'');
  if(/^(?:(?:read|describe|show) (?:the |this |current )?(?:screen|page|page contents|visible table|visible controls|screen contents|current page)|what(?:'s| is) (?:on )?(?:this|the current) (?:page|screen))[.!?]*$/i.test(q))return {operation:'read'};
+ const spokenRow=parseRowReference(q);if(spokenRow){const {explicitRow,...command}=spokenRow;return command;}
+ const inspect=q.match(/^(?:what (?:buttons|controls|actions) (?:are available|can i use)(?: (?:here|on this (?:page|screen)))?|(?:list|show|read) (?:the |available )?(?:buttons|controls|actions)(?: (?:here|on this (?:page|screen)))?)[.!?]*$/i);
+ if(inspect)return {operation:'inspect',target:'controls'};
+ if(/^(?:how many (?:visible )?rows(?: are (?:here|visible|on this page))?|count (?:the )?(?:visible|displayed) rows)[.!?]*$/i.test(q))return {operation:'inspect',target:'rows'};
+ const fieldValue=q.match(/^(?:read (?:the )?value (?:of|in)|what is (?:the )?value (?:of|in)) (?:the )?(.+?)(?: field)?[.!?]*$/i);if(fieldValue)return {operation:'inspect',target:'field',label:fieldValue[1]};
+ const clearField=q.match(/^(?:clear|empty) (?:the )?(.+?) field[.!?]*$/i);if(clearField&&!/^search$/i.test(clearField[1]))return {operation:'clear_field',label:clearField[1]};
  const shell=q.match(/^(?:(open|show|click|press|tap|close) (?:the |my )?)?(notifications?|notification (?:button|bell)|pending(?: tasks?| things| work)?(?: (?:button|drawer|panel|inbox))?)[.!?]*$/i);
  if(shell&&shell[1]){const pending=/^pending/i.test(shell[2]),close=/^close$/i.test(shell[1]);return {operation:'shell',target:close?(pending?'close_pending':'close_notifications'):(pending?'pending':'notifications')};}
+ if(/^(?:(?:click|press|tap|open) (?:the )?)?(?:pencil|edit pencil)(?: icon| button)?[.!?]*$/i.test(q))return {operation:'edit'};
  const editRow=q.match(/^(?:click |press |tap )?edit (?:the )?(?:row (\d+)|(\d+)(?:st|nd|rd|th)? row|(first|second|third|fourth|fifth) row)[.!?]*$/i);if(editRow)return {operation:'edit',row:Number(editRow[1]||editRow[2])||['first','second','third','fourth','fifth'].indexOf(editRow[3].toLowerCase())+1};
  const editNamed=q.match(/^(?:click |press |tap )?edit (?:the )?(.+?) (?:row|record)[.!?]*$/i);if(editNamed)return {operation:'edit',term:unquote(editNamed[1])};
  const rowField=q.match(/^(?:set|change|fill|enter) (?:row|line) (\d+) (.+?) (?:to|with|as) (.+)$/i)||q.match(/^(?:set|change|fill|enter) (.+?) (?:on|of|in) (?:row|line) (\d+) (?:to|with|as) (.+)$/i);if(rowField){const firstNumber=/^\d+$/.test(rowField[1]);return {operation:'fill',row:Number(firstNumber?rowField[1]:rowField[2]),label:firstNumber?rowField[2]:rowField[1],value:unquote(rowField[3])};}
@@ -82,7 +91,7 @@ export function parseScreen(text){const q=String(text).trim().replace(/^(?:pleas
  const fill=q.match(/^(?:set|change|fill|enter)\s+(.+?)\s+(?:to|with|as)\s+(.+)$/i);if(fill)return {operation:'fill',label:fill[1],value:unquote(fill[2])};
  return null;
 }
-export function validateScreenPlan(p){const operation=p?.operation;if(!['read','read_row','row_open','click','create','edit','fill','save','fullscreen','focus','choose','print','type','open_named_row','read_named_row','shell','open_link','paginate','search_screen','close_screen'].includes(operation))throw Error('Unsupported screen action.');const out={action:'screen',operation};if(operation==='paginate'){if(p.pageNumber!=null){if(!Number.isInteger(p.pageNumber)||p.pageNumber<1||p.pageNumber>10000)throw Error('Specify a valid page number.');out.pageNumber=p.pageNumber;}else{if(!['next','previous'].includes(p.direction))throw Error('Specify next or previous page.');out.direction=p.direction;}}if(operation==='search_screen'){if(p.focus===true)out.focus=true;else{if(typeof p.value!=='string'||p.value.length>1000)throw Error('Specify a search value.');out.value=p.value;}}if(operation==='close_screen'){if(typeof p.label!=='string'||!p.label.trim()||p.label.length>120)throw Error('Specify the screen to close.');out.label=p.label;}if(['open_named_row','read_named_row'].includes(operation)||operation==='edit'&&p.term!=null){if(typeof p.term!=='string'||!p.term.trim()||p.term.length>150)throw Error('Specify the exact visible company name or record reference.');out.term=p.term.trim();}if(operation==='shell'){if(!['notifications','pending','close_notifications','close_pending'].includes(p.target))throw Error('Unknown ERP header control.');out.target=p.target;}if(['read_row','row_open'].includes(operation)||['edit','fill'].includes(operation)&&p.row!=null){if(!Number.isInteger(p.row)||p.row<1||p.row>10000)throw Error('Specify a visible row number.');out.row=p.row;}if(['click','fill','focus','open_link'].includes(operation)||operation==='print'&&p.label!=null){if(typeof p.label!=='string'||!p.label.trim()||p.label.length>120)throw Error('Specify an exact control label.');out.label=p.label.trim();}if(['fill','choose','type'].includes(operation)){if(!['string','number'].includes(typeof p.value)||!String(p.value).trim()||String(p.value).length>1000)throw Error('Specify the field value.');out.value=String(p.value);}if(operation==='fullscreen')out.exit=p.exit===true;return out;}
+export function validateScreenPlan(p){const operation=p?.operation;if(!['read','read_row','row_open','click','create','edit','fill','save','fullscreen','focus','choose','print','type','open_named_row','read_named_row','shell','open_link','paginate','search_screen','close_screen','inspect','clear_field'].includes(operation))throw Error('Unsupported screen action.');const out={action:'screen',operation};if(operation==='inspect'){if(!['controls','rows','field'].includes(p.target))throw Error('Specify what to inspect.');out.target=p.target;if(p.target==='field'){if(typeof p.label!=='string'||!p.label.trim()||p.label.length>120)throw Error('Specify the exact field name.');out.label=p.label.trim();}}if(operation==='paginate'){if(p.pageNumber!=null){if(!Number.isInteger(p.pageNumber)||p.pageNumber<1||p.pageNumber>10000)throw Error('Specify a valid page number.');out.pageNumber=p.pageNumber;}else{if(!['next','previous'].includes(p.direction))throw Error('Specify next or previous page.');out.direction=p.direction;}}if(operation==='search_screen'){if(p.focus===true)out.focus=true;else{if(typeof p.value!=='string'||p.value.length>1000)throw Error('Specify a search value.');out.value=p.value;}}if(operation==='close_screen'){if(typeof p.label!=='string'||!p.label.trim()||p.label.length>120)throw Error('Specify the screen to close.');out.label=p.label;}if(['open_named_row','read_named_row'].includes(operation)||operation==='edit'&&p.term!=null){if(typeof p.term!=='string'||!p.term.trim()||p.term.length>150)throw Error('Specify the exact visible company name or record reference.');out.term=p.term.trim();}if(operation==='shell'){if(!['notifications','pending','close_notifications','close_pending'].includes(p.target))throw Error('Unknown ERP header control.');out.target=p.target;}if(['read_row','row_open'].includes(operation)||['edit','fill'].includes(operation)&&p.row!=null){if(!Number.isInteger(p.row)||p.row<1||p.row>10000)throw Error('Specify a visible row number.');out.row=p.row;if(p.position===true)out.position=true;}if(['click','fill','focus','open_link','clear_field'].includes(operation)||operation==='print'&&p.label!=null){if(typeof p.label!=='string'||!p.label.trim()||p.label.length>120)throw Error('Specify an exact control label.');out.label=p.label.trim();}if(['fill','choose','type'].includes(operation)){if(!['string','number'].includes(typeof p.value)||!String(p.value).trim()||String(p.value).length>1000)throw Error('Specify the field value.');out.value=String(p.value);}if(operation==='fullscreen')out.exit=p.exit===true;return out;}
 const visible=e=>!!e?.isConnected&&e.getClientRects().length>0&&!e.closest('[hidden],[inert],[aria-hidden="true"]')&&getComputedStyle(e).visibility!=='hidden';
 const enabled=e=>visible(e)&&!e.disabled&&!e.readOnly&&e.getAttribute('aria-disabled')!=='true'&&!e.closest('fieldset[disabled]');
 function label(e){
@@ -103,7 +112,7 @@ export function activeScreen(){if(blockingDialog())throw Error('Complete the cur
 function unique(items,target){const name=resolveLabel(target,items.map(label));const matches=name?items.filter(e=>norm(label(e))===norm(name)):[];if(matches.length!==1)throw Error(matches.length?'More than one control matches. Specify the exact field or use the manual form.':'No unique matching enabled control on this screen.');return matches[0];}
 function formMode(page,root){if(root.classList.contains('process-fetch-dialog'))return '';if(!masterPages.has(page))return '';const h=heading(root);return /^edit\b/i.test(h)?'edit':/^(?:create new|create|add new|add|assign new)\b/i.test(h)?'create':'';}
 function tableRows(table){return [...table.querySelectorAll('tbody tr')].filter(r=>visible(r)&&r.cells.length>1&&!r.querySelector('.empty-cell'));}
-function locateRow(root,number){const tables=[...root.querySelectorAll('table')].filter(t=>visible(t)&&tableRows(t).length);if(tables.length!==1)throw Error('Open a screen with one visible data table, or specify a record reference.');const table=tables[0],rows=tableRows(table);const heads=[...table.querySelectorAll('thead th')].map(h=>h.innerText.trim());const index=heads.findIndex(h=>/^(?:#|sl\s*\.?\s*no\.?|si\s*\.?\s*no\.?|s\s*\.?\s*no\.?|serial\s*no\.?|row\s*no\.?)$/i.test(h));const matches=index>=0?rows.filter(r=>r.cells[index]?.innerText.trim()===String(number)):rows.slice(number-1,number);if(matches.length!==1)throw Error(`Row ${number} is not available uniquely in the current table.`);return {row:matches[0],heads};}
+export function locateRow(root,number,position=false){const tables=[...root.querySelectorAll('table')].filter(t=>visible(t)&&tableRows(t).length);if(tables.length!==1)throw Error('Open a screen with one visible data table, or specify a record reference.');const table=tables[0],rows=tableRows(table);const heads=[...table.querySelectorAll('thead th')].map(h=>h.innerText.trim());const index=heads.findIndex(h=>/^(?:#|sl\s*\.?\s*no\.?|si\s*\.?\s*no\.?|s\s*\.?\s*no\.?|serial\s*no\.?|row\s*no\.?)$/i.test(h));const matches=!position&&index>=0?rows.filter(r=>r.cells[index]?.innerText.trim()===String(number)):rows.slice(number-1,number);if(matches.length!==1)throw Error(`Row ${number} is not available uniquely in the current table.`);return {row:matches[0],heads};}
 // Named records match an exact visible cell first, or a unique whole-word
 // company-name prefix. Never fuzzy-correct a company, ID, amount or quantity.
 export function recordTermMentioned(text,term){
@@ -136,10 +145,26 @@ function openLocatedRow({row,item,heads},page,root,guard,canAction){
  // Existing record links only; never pick a status, delete or workflow button.
  const controls=[...row.querySelectorAll('button')].filter(enabled),links=controls.filter(e=>e.classList.contains('link-button')&&!forbiddenClick.test(norm(label(e)))||/^(open|view)(?:\s+(?:record|profile|details))?$/i.test(label(e))),edits=controls.filter(e=>editButton.test(label(e)));
  if(masterPages.has(page)&&page!=='Reports'&&edits.length&&!canAction('edit'))throw Error('Your role cannot edit this master record.');
- const reportLinks=controls.filter(e=>norm(label(e))==='open report');const explicitOpen=links.filter(e=>/^(open|view)(?: record| profile| details)?$/i.test(label(e)));let el;if(page==='Reports'&&reportLinks.length===1)el=reportLinks[0];else if(explicitOpen.length===1)el=explicitOpen[0];else if(links.length===1)el=links[0];else if(masterPages.has(page)&&edits.length===1&&canAction('edit'))el=edits[0];else throw Error('This row has no unique permitted Open or Edit control.');
+ const reportLinks=controls.filter(e=>norm(label(e))==='open report');const preferredRowLabel=page==='Enquiry Mail'?'open email':page==='Pending Approvals'?'review document':'';const preferred=preferredRowLabel?controls.filter(e=>norm(label(e))===preferredRowLabel):[];const explicitOpen=links.filter(e=>/^(open|view)(?: record| profile| details)?$/i.test(label(e)));let el;if(preferred.length===1)el=preferred[0];else if(preferredRowLabel)throw Error('The requested row is not ready to open.');else if(page==='Reports'&&reportLinks.length===1)el=reportLinks[0];else if(explicitOpen.length===1)el=explicitOpen[0];else if(links.length===1)el=links[0];else if(masterPages.has(page)&&edits.length===1&&canAction('edit'))el=edits[0];else throw Error('This row has no unique permitted Open or Edit control.');
  if(!guard()||!enabled(el))throw Error('The row changed.');const reference=rowText(row,heads).split(' | ').slice(0,3).join(' · ');el.click();return `Opened the requested visible record${reference?' ('+reference+')':''}.`;
 }
-function rowText(row,heads){return [...row.cells].map((c,i)=>sensitive.test(heads[i]||'')?'[restricted]':c.innerText.trim().slice(0,130)).join(' | ');}
+function rowText(row,heads){return [...row.cells].map((c,i)=>{
+ if(sensitive.test(heads[i]||''))return '[restricted]';
+ const fields=safeFields(c).map(e=>e.tagName==='SELECT'?e.selectedOptions?.[0]?.text:e.value).filter(v=>v!=null&&String(v).trim());
+ return (fields.length?fields.join(' · '):String(c.innerText||'').trim()).slice(0,130);
+ }).join(' | ');}
+// The mounted document is not its register. Focus a visible product line,
+// never open a similarly numbered document or simulate a business mutation.
+export function focusDocumentLine(root,number,guard=()=>false){
+ if(!guard())throw Error('The document changed. Repeat your command.');
+ const lists=[...root.querySelectorAll('.process-lines')].filter(visible);
+ if(lists.length!==1)throw Error('Open the Items / Products section first, boss.');
+ const {row,heads}=locateRow(lists[0],number,true);
+ const field=safeFields(row).find(e=>/^(?:line \d+ code|product code)$/i.test(label(e))&&!e.disabled&&!e.closest('fieldset[disabled]'));
+ if(!field||!guard())throw Error('The requested product line is not available.');
+ row.scrollIntoView?.({block:'nearest',inline:'nearest'});field.focus?.({preventScroll:true});
+ return `Focused product line ${number}. ${rowText(row,heads)}`;
+}
 function safeFields(root){return [...root.querySelectorAll('input,select,textarea')].filter(e=>visible(e)&&!['password','file','hidden','checkbox','radio','button','submit'].includes(e.type)&&label(e)&&!sensitive.test(label(e)));}
 const printButton=/^print(?: report| save as pdf)?$/i;
 const forbiddenClick=/\b(delete|remove|archive|reject|approve|submit|release|send|post|import|upload|backup|logout|password|permissions?|access|status change|change status|select all)\b/i;
@@ -152,6 +177,32 @@ function safeClick(e){const name=norm(label(e));return !!name&&!sensitive.test(n
 const filterContainers='.process-filters,.filters-inline,.customer-table-controls,.product-table-controls,.data-table-head,.data-search,.master-search,.search-box,.table-filter,.filters,[role=search],.product-filter-line,.process-pagination,.exact-report-fields,.report-filter-grid,.price-search,.fr28-mail-search';
 function filterControl(e){return !!e.closest(filterContainers)||filterField.test(label(e))&&!!e.closest('.toolbar-row')||/^search\b/i.test(e.getAttribute('placeholder')||'');}
 function editableFields(root,page,canAction){const mode=formMode(page,root);if(root.classList.contains('process-fetch-dialog'))return safeFields(root).filter(e=>enabled(e)&&!sensitive.test(label(e))&&(canAction('edit')||canAction('create')));return safeFields(root).filter(e=>enabled(e)&&!sensitive.test(label(e))&&(mode?canAction(mode)&&!/\b(status|approved by|next task|signature)\b/i.test(label(e)):filterControl(e)));}
+// Natural requests can refer to the exact accessible name of a control
+// without appending "button" or "tab". Only controls already accepted by
+// executeScreen are eligible; no arbitrary selectors or unknown actions.
+export function exactScreenInstruction(text,page,root,canAction=()=>false){
+ if(!root?.querySelectorAll||privatePage.test(page)||sensitive.test(page)||!canAction('view'))return null;
+ const q=String(text).trim().replace(/^(?:(?:please\s+|(?:can|could|would) you\s+|i (?:want|would like) you to\s+))+/i,'').replace(/[.!?]+$/,'');
+ const m=q.match(/^(?:open|show|switch to|go to|take me to|select|click|press|tap|focus) (?:the )?(.+)$/i);if(!m)return null;
+ const target=m[1].replace(/\s+(?:button|tab|section|field|dropdown)$/i,'');if(!target||forbiddenClick.test(norm(target))||sensitive.test(target)||/\b(?:row|record|page|menu|module)\b/i.test(target))return null;
+ const exact=controlElements(root).filter(e=>safeClick(e)&&!e.closest('tbody')&&norm(label(e))===norm(target));
+ if(exact.length===1)return {operation:'click',label:label(exact[0])};
+ if(exact.length>1)return null;
+ const fields=editableFields(root,page,canAction).filter(e=>norm(label(e))===norm(target));
+ return fields.length===1?{operation:'focus',label:label(fields[0])}:null;
+}
+// FR58: probe visible controls without clicking, for the search-first router.
+// Missing targets fall through; ambiguous/forbidden matches never do.
+export function searchVisibleTarget(root,page,intent,canAction=()=>false){
+ if(!root?.querySelectorAll||privatePage.test(page)||sensitive.test(page)||!canAction('view')||!intent||intent.mode==='find'||intent.scope&&intent.scope!==page)return null;
+ if(!intent.recordOnly&&intent.mode!=='read'){
+  try{if(exactLink(root,intent.term))return {operation:'open_link',label:intent.term};}catch(e){if(e.message.startsWith('More than one visible link matches.'))return null;throw e;}
+  const control=exactScreenInstruction('Open '+intent.term,page,root,canAction);if(control)return control;
+ }
+ if(intent.pageOnly)return null;
+ try{locateNamedRow(root,intent.term);return {operation:intent.mode==='read'?'read_named_row':'open_named_row',term:intent.term};}
+ catch(e){if(e.message==='No matching visible record. Search or change the table filter first.'||e.message.startsWith('More than one visible record matches.'))return null;throw e;}
+}
 function matchingOption(el,value){if(el.tagName!=='SELECT')return null;const v=String(value).trim().toLocaleLowerCase();const matches=[...el.options].filter(o=>!o.disabled&&!o.hidden&&!o.closest?.('optgroup[disabled]')&&(o.value===String(value)||String(o.text).trim().toLocaleLowerCase()===v));return matches.length===1?matches[0]:null;}
 function focusControl(el){el.focus?.();el.scrollIntoView?.({block:'nearest',inline:'nearest'});if(el.tagName==='SELECT'){try{if(navigator.userActivation?.isActive)el.showPicker?.();}catch{/* browser requires a physical gesture */}const choices=[...el.options].filter(o=>!o.disabled&&!o.hidden&&o.value).map(o=>o.text.trim()).slice(0,12);return `Selected the ${label(el)} dropdown.${choices.length?' Available choices: '+choices.join(', ')+'. Say the exact option to choose it.':' No options are available.'}`;}return `Focused ${label(el)}. Say or type the field name and value to enter it.`;}
 export function readScreen(root=activeScreen()){
@@ -164,7 +215,7 @@ export function readScreen(root=activeScreen()){
  return [headings.join(' · '),stats.length?'Visible summary: '+stats.join('; '):'',`Available controls: ${buttons.join(', ')||'none'}. Header controls: Notifications, My Pending Tasks.`,`Fields: ${fields.join('; ')||'none'}.`,...tables].filter(Boolean).join('\n').slice(0,3500);
 }
 // Only labels, never record values, are sent with AI interpretation requests.
-export function screenLabels(page){try{if(privatePage.test(page))return null;const root=activeScreen();return {buttons:[...new Set(controlElements(root).filter(e=>safeClick(e)&&!e.closest('tbody')).map(label)), 'Notifications','My Pending Tasks','Close notifications','Close pending tasks',...(masterPages.has(page)&&controlElements(root).some(e=>e.closest('tbody')&&editButton.test(norm(label(e))))?['Edit row (specify visible row number)']:[])].slice(0,50),fields:[...new Set(safeFields(root).filter(enabled).map(label))].slice(0,60),form:formMode(page,root)};}catch{return null;}}
+export function screenLabels(page){try{if(privatePage.test(page))return null;const root=activeScreen();return {buttons:[...new Set(controlElements(root).filter(e=>safeClick(e)&&!e.closest('tbody')).map(label)), 'Notifications','My Pending Tasks','Close notifications','Close pending tasks',...(masterPages.has(page)&&controlElements(root).some(e=>e.closest('tbody')&&editButton.test(norm(label(e))))?['Edit row (specify visible row number)']:[])].slice(0,50),fields:[...new Set(safeFields(root).filter(enabled).map(label))].slice(0,60),form:formMode(page,root),pagination:(()=>{const groups=pagers(root);return groups.length===1?{current:pagerState(groups[0]),total:pagerLimit(groups[0])}:null;})()};}catch{return null;}}
 const formSnapshot=root=>JSON.stringify([heading(root),safeFields(root).map(e=>[label(e),e.value])]);
 export function screenFingerprint(root=activeScreen()){return JSON.stringify([formSnapshot(root),[...root.querySelectorAll('table tbody tr')].filter(visible).slice(0,500).map(r=>r.innerText.slice(0,350)),...drawerItems(root).map(e=>e.innerText.slice(0,350))]);}
 const pagingSelector='.pagination,.process-pagination,.operations-pagination';
@@ -227,6 +278,12 @@ export async function executeScreen(command,{page,isCurrent,canAction=()=>false,
  if(command.operation==='search_screen')return searchScreen(command,root,guard);
  if(command.operation==='close_screen')return closeScreen(command,root,guard,confirm,isCurrent);
  if(command.operation==='read')return readScreen(root);
+ if(command.operation==='inspect'){
+  if(command.target==='controls'){const controls=[...new Set(controlElements(root).filter(e=>safeClick(e)&&!e.closest('tbody')).map(label))];return controls.length?'Available controls: '+controls.join(', ')+'.':'No supported controls are visible on this screen.';}
+  if(command.target==='rows'){const tables=[...root.querySelectorAll('table')].filter(visible);if(tables.length!==1)throw Error('Open a screen with one visible table to count its rows.');return `${tableRows(tables[0]).length} visible data rows on this page. This is not the total across all pages.`;}
+  if(command.target==='field'){if(sensitive.test(command.label))throw Error('This field is restricted.');const el=unique(safeFields(root),command.label);const value=el.tagName==='SELECT'?el.selectedOptions?.[0]?.text:el.value;return `${label(el)}: ${String(value||'Empty').slice(0,500)}.`;}
+ }
+
  if(command.operation==='open_link'){const el=exactLink(root,command.label);if(!el)throw Error('No exact visible link matches. Say the name shown on screen.');if(el.closest('tr')&&masterPages.has(page)&&page!=='Reports'&&[...el.closest('tr').querySelectorAll('button')].some(e=>editButton.test(label(e)))&&!canAction('edit'))throw Error('Your role cannot edit this master record.');if(!guard()||!enabled(el))throw Error('The link changed.');el.click();return `Opened ${label(el)}.`;}
 
  if(command.operation==='shell'){
@@ -234,20 +291,20 @@ export async function executeScreen(command,{page,isCurrent,canAction=()=>false,
   const el=document.querySelector(pending?'button.fr27-pending-button':'button.premium-notify');if(!enabled(el)||!guard())throw Error('The requested ERP header control is unavailable.');
   if((el.getAttribute('aria-expanded')==='true')!==open)el.click();return `${open?'Opened':'Closed'} ${pending?'your pending tasks':'notifications'}.`;
  }
- if(command.operation==='read_row'){if(root.classList.contains('notification-drawer')){const item=drawerItems(root)[command.row-1];if(!item)throw Error('That notification or task is not visible.');return item.innerText.trim().slice(0,1000);}const {row,heads}=locateRow(root,command.row);return rowText(row,heads)||'No visible values in this row.';}
+ if(command.operation==='read_row'){if(root.classList.contains('notification-drawer')){const item=drawerItems(root)[command.row-1];if(!item)throw Error('That notification or task is not visible.');return item.innerText.trim().slice(0,1000);}const {row,heads}=locateRow(root,command.row,command.position===true);return rowText(row,heads)||'No visible values in this row.';}
  if(command.operation==='read_named_row'){const target=locateNamedRow(root,command.term);return target.item?target.item.innerText.trim().slice(0,1000):rowText(target.row,target.heads);}
  if(command.operation==='open_named_row'){if(!guard())throw Error('The screen changed.');return openLocatedRow(locateNamedRow(root,command.term),page,root,guard,canAction);}
  if(command.operation==='fullscreen'){if(command.exit){if(document.fullscreenElement){await document.exitFullscreen();return 'Exited full screen.';}return 'Already in normal screen mode.';}if(document.fullscreenElement)return 'Already in full screen.';if(!document.documentElement.requestFullscreen)throw Error('Full screen is unavailable. Press F11.');try{await document.documentElement.requestFullscreen();return 'Full screen enabled.';}catch{throw Error('The browser requires a physical click for full screen. Press F11.');}}
  if(command.operation==='row_open'){
   if(root.classList.contains('notification-drawer')){const item=drawerItems(root)[command.row-1];if(!item)throw Error('That notification or task is not visible.');return openLocatedRow({item},page,root,guard,canAction);}
-  if(!masterPages.has(page)&&!root.classList.contains('live-report-page')&&!root.classList.contains('process-register-page')&&!root.classList.contains('sales-page-shell'))throw Error('Use an exact record name or reference on this screen.');
-  return openLocatedRow(locateRow(root,command.row),page,root,guard,canAction);
+  if(!masterPages.has(page)&&!['Enquiry Mail','Pending Approvals'].includes(page)&&!root.classList.contains('live-report-page')&&!root.classList.contains('process-register-page')&&!root.classList.contains('sales-page-shell'))throw Error('Use an exact record name or reference on this screen.');
+  return openLocatedRow(locateRow(root,command.row,command.position===true),page,root,guard,canAction);
  }
  const mode=formMode(page,root);
  if(command.operation==='create'||command.operation==='edit'){
   if(!masterPages.has(page)||!canAction(command.operation))throw Error('This action is unavailable on this screen or for your role.');
   if(command.operation==='edit'&&mode==='edit'){if(command.row!=null||command.term)throw Error('Return to the register before editing another record.');return 'This record is already open for editing.';}
-  if(command.operation==='edit'&&(command.row!=null||command.term)){const {row}=command.term?locateNamedRow(root,command.term):locateRow(root,command.row);const matches=[...row.querySelectorAll('button')].filter(e=>enabled(e)&&editButton.test(norm(label(e))));if(matches.length!==1||!guard())throw Error('This row has no unique enabled Edit control.');matches[0].click();return `Opened ${command.term?'the requested record':'row '+command.row} for editing.`;}
+  if(command.operation==='edit'&&(command.row!=null||command.term)){const {row}=command.term?locateNamedRow(root,command.term):locateRow(root,command.row,command.position===true);const matches=[...row.querySelectorAll('button')].filter(e=>enabled(e)&&editButton.test(norm(label(e))));if(matches.length!==1||!guard())throw Error('This row has no unique enabled Edit control.');matches[0].click();return `Opened ${command.term?'the requested record':'row '+command.row} for editing.`;}
   const pattern=command.operation==='create'?createButton:editButton;const matches=[...root.querySelectorAll('button')].filter(e=>enabled(e)&&pattern.test(norm(label(e)))&&!e.closest('tbody'));
   if(command.operation==='edit'&&!matches.length){const rows=[...root.querySelectorAll('button')].filter(e=>enabled(e)&&editButton.test(norm(label(e)))&&e.closest('tbody'));if(rows.length===1){if(!guard())throw Error('The screen changed.');rows[0].click();return 'Opened the only visible editable record.';}if(rows.length>1)throw Error('Multiple records have Edit buttons. Say Edit row 1, or specify the exact record number.');}
   if(matches.length!==1)throw Error('Specify the exact available Create or Edit button or select a record first.');if(!guard()||!enabled(matches[0]))throw Error('The screen changed.');matches[0].click();return `Opened the ${command.operation} form. Review the current screen.`;
@@ -286,10 +343,10 @@ export async function executeScreen(command,{page,isCurrent,canAction=()=>false,
   if((create||edit)&&!masterPages.has(page)&&!root.classList.contains('process-workspace'))throw Error('Use the manual create/edit workflow on this page.');
   if(el.type==='submit'&&el.closest('form'))throw Error('Use the normal form submission control.');if(!guard()||!enabled(el))throw Error('The button changed.');el.click();return `Clicked ${label(el)}. Check the current screen for the result.`;
  }
- if(['fill','focus','choose','type'].includes(command.operation)){
+ if(['fill','focus','choose','type','clear_field'].includes(command.operation)){
   if(sensitive.test(command.label||''))throw Error('This field is restricted.');
   let fields=editableFields(root,page,canAction);
-  if(command.operation==='fill'&&command.row!=null){if(!mode||!canAction(mode))throw Error('Open an authorized editable master form before changing a line.');const {row}=locateRow(root,command.row);fields=fields.filter(e=>e.closest('tr')===row);}
+  if(command.operation==='fill'&&command.row!=null){if(!mode||!canAction(mode))throw Error('Open an authorized editable master form before changing a line.');const {row}=locateRow(root,command.row,command.position===true);fields=fields.filter(e=>e.closest('tr')===row);}
   let el,value=command.value;
   if(command.operation==='choose'){
    const dropdowns=fields.filter(e=>e.tagName==='SELECT'),named=resolveLabel(value,dropdowns.map(label));
@@ -297,9 +354,9 @@ export async function executeScreen(command,{page,isCurrent,canAction=()=>false,
    const matches=dropdowns.filter(e=>matchingOption(e,value));const active=matches.find(e=>e===document.activeElement);if(!active&&matches.length!==1)throw Error('Specify the dropdown name and exact option, such as “Select Type as Fabricated”.');el=active||matches[0];
   }else if(command.operation==='type'){el=document.activeElement;if(!fields.includes(el)||el.tagName==='SELECT')throw Error('Focus an editable text field first, or specify its name.');}else el=unique(fields,command.label);
   if(command.operation==='focus'){if(!guard())throw Error('The screen changed.');return focusControl(el);}
-  if(!value||value.length>1000)throw Error('Specify the exact field value.');
+  if(command.operation==='clear_field'){if(el.tagName==='SELECT'||el.required)throw Error('Use the existing form controls for required fields or dropdowns.');value='';}else if(!value||value.length>1000)throw Error('Specify the exact field value.');
   if(el.tagName==='SELECT'){const option=matchingOption(el,value);if(!option)throw Error('Select an exact available option.');value=option.value;}
-  const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set;if(!setter)throw Error('Unsupported field.');if(!guard()||!enabled(el))throw Error('The field changed.');const before=el.value;setter.call(el,value);if(el.value!==value||!el.checkValidity()){setter.call(el,before);throw Error('Invalid field value.');}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return `Entered ${label(el)}${mode?' in the unsaved form':''}.`;
+  const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')?.set;if(!setter)throw Error('Unsupported field.');if(!guard()||!enabled(el))throw Error('The field changed.');const before=el.value;setter.call(el,value);if(el.value!==value||!el.checkValidity()){setter.call(el,before);throw Error('Invalid field value.');}el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return `${command.operation==='clear_field'?'Cleared':'Entered'} ${label(el)}${mode?' in the unsaved form':''}.`;
  }
  if(command.operation==='save'){
   if(!mode||!canAction(mode))throw Error('Open an authorized editable master form before saving.');const all=[...root.querySelectorAll('button')].filter(enabled);const drafts=all.filter(e=>/^save as draft$/i.test(label(e)));const candidates=drafts.length?drafts:all.filter(e=>saveButton.test(label(e))&&!/submit|approve|send|post/i.test(label(e)));if(candidates.length!==1)throw Error('Use the exact manual Save control for this form.');const el=candidates[0],snapshot=formSnapshot(root);if(!await confirm(`Save the current ${page} ${mode==='create'?'new record':'edited record'} using ${label(el)}? Review all values before confirming.`))throw Error('Save cancelled.');for(let i=0;i<25&&blockingDialog();i++){if(!isCurrent?.())throw Error('The request was stopped.');await new Promise(resolve=>setTimeout(resolve,40));}if(!guard()||!enabled(el)||snapshot!==formSnapshot(root))throw Error('The form changed before confirmation. Review and retry.');el.click();return 'Save requested through the existing ERP form. Check its validation or completion message; persistence has not been independently verified.';
